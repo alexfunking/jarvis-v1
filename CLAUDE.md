@@ -1,7 +1,7 @@
 # jarvis — context for coding agents
 
 ## What this is
-The Jarvis assistant. Plan and phases: Obsidian vault `02_Projects/Jarvis/Jarvis - Roadmap.md` (Phase N). Topology: the desktop runs everything; the laptop and phone reach it over Tailscale.
+The Jarvis assistant. Plan and phases: Obsidian vault `02_Projects/Jarvis/Jarvis - Roadmap.md` (Phase N). Topology (decided 29.11.2026): local-first. The desktop and the laptop each run their own full copy and sync over Tailscale when both are on; neither is a server or assumed to be on. Design: `docs/sync.md` (not built yet; until then the desktop is the only copy with job-finder data).
 
 ## Layout
 - `src/jarvis/brain/` is the Brain server: `config.py` (settings from `.env`), `status.py` (system checks, last daily run, roadmap phases), `inbox.py` (job-finder matches and the answers to them, through job-finder's `record_answer`), `tasks.py` (Ask Jarvis: headless Claude Code runs, the model router, the task queue), `conversations.py` (chats and their history), `app.py` (FastAPI app and `jarvis-brain` entry point).
@@ -38,7 +38,8 @@ The Jarvis assistant. Plan and phases: Obsidian vault `02_Projects/Jarvis/Jarvis
 - Next: run `scripts/setup_backup.ps1` on the Zenbook and test with the desktop really off.
 
 ## Hard rules
-- Listen on the Tailscale address only; every `/api` route needs the bearer token. Never add an unauthenticated data route.
+- The HUD and `/api` listen on 127.0.0.1 only (`JARVIS_HOST`); sync gets its own listener on the Tailscale address only, with its own token (`docs/sync.md`). Every `/api` and sync route needs its token. Never add an unauthenticated data route.
+- Never change the computer's sleep settings or add anything that keeps it awake; logon tasks are fine.
 - Never commit `.env` or personal data. The token is never printed to logs or chat.
 - Applications are never submitted without explicit human approval.
 
