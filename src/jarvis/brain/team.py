@@ -40,8 +40,8 @@ _SHARED = (
 TEAM: Final = (
     Member(
         "scout", "haiku",
-        "Fast and cheap. Finding files or notes, collecting facts from a few files, listing or counting "
-        "things, checking whether something exists, short lookups.",
+        "Fast and cheap. Finding files or notes, quick web searches, collecting facts from a few files or "
+        "pages, listing or counting things, checking whether something exists, short lookups.",
         _SHARED + " Be quick: open only the files you need.",
     ),
     Member(
@@ -64,9 +64,10 @@ BUILTIN_AGENTS: Final = ("general-purpose", "Explore", "Plan", "statusline-setup
 INSTRUCTIONS: Final = (
     "You lead a team of subagents, started with the Agent tool: "
     + "; ".join(f"{m.name} on {m.model}: {m.description}" for m in TEAM)
-    + f" Do simple requests yourself. When a request has independent parts that each take real work, such "
-    f"as several projects, sources or questions to cover, split it among two to {MAX_PARALLEL} subagents and "
-    "start them in one message so they run in parallel. Give each part to the cheapest member that does it "
+    + f" Split a request among two to {MAX_PARALLEL} subagents, started in one message so they run in "
+    "parallel, when it covers two or more separate projects, sources, people or questions that each need "
+    "their own reading or searching, or when it needs more than about five files or pages read. Do it "
+    "yourself when one or two lookups answer it. Give each part to the cheapest member that does it "
     "well, and give each one a self-contained brief, since they do not see this chat. Then check and merge "
     "their reports into one answer. Use only these members, never other agent types. Subagents only read: "
     "any change the user asked for you make yourself."
