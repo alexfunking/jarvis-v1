@@ -73,17 +73,19 @@ INSTRUCTIONS: Final = (
 )
 
 
-def team_json(team: tuple[Member, ...] = TEAM) -> dict[str, dict[str, object]]:
-    """The `--agents` file: {name: {description, prompt, model, tools}}."""
+def team_json(team: tuple[Member, ...] = TEAM, extra_tools: tuple[str, ...] = ()) -> dict[str, dict[str, object]]:
+    """The `--agents` file: {name: {description, prompt, model, tools}}. `extra_tools` are read-only MCP tools
+    the members may use too, like ask_gemini."""
     return {
-        m.name: {"description": m.description, "prompt": m.prompt, "model": m.model, "tools": list(READ_TOOLS)}
+        m.name: {"description": m.description, "prompt": m.prompt, "model": m.model,
+                 "tools": [*READ_TOOLS, *extra_tools]}
         for m in team
     }
 
 
-def write_team_file(path: Path, team: tuple[Member, ...] = TEAM) -> Path:
+def write_team_file(path: Path, team: tuple[Member, ...] = TEAM, extra_tools: tuple[str, ...] = ()) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(team_json(team), indent=2), encoding="utf-8")
+    path.write_text(json.dumps(team_json(team, extra_tools), indent=2), encoding="utf-8")
     return path
 
 

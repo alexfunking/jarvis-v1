@@ -1,0 +1,191 @@
+"""Gemini through the user's Google AI Pro subscription: Antigravity CLI (`agy`), run headless and read-only.
+
+Gemini CLI stopped serving AI Pro accounts in June 2026; its replacement is Antigravity CLI, logged in with
+the user's Google account (no API key). Jarvis uses it two ways: Claude calls the `ask_gemini` MCP tool
+(gemini_mcp.py) when a part of a request fits Gemini better, and the router can hand a whole request to
+Gemini (`gemini`, or `/gemini` by hand).
+
+Read-only, always. Unlike Claude Code, `agy -p` writes files and runs commands without asking (tested), so
+every run gets session settings (`--settings`, never saved to the user's own settings) that pin the default
+agent mode and deny `write_file`, `command`, MCP and browser actions; reads stay inside the workspace and the
+added folders. Tested: with these settings a write and a mkdir were refused and nothing was created.
+
+`agy -p --output-format json` prints one JSON line and then does not exit (agy 1.5.20 on Windows), so the
+runner reads until that line and ends the process itself.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final
+
+from jarvis.brain.conversations import Turn
+from jarvis.brain.tasks import GEMINI, MEMORY_INDEX, RunResult
+
+MODELS: Final = {  # the tool's model names -> agy model ids (`agy models`)
+    "pro": "gemini-4-hydrogen-high",
+    "flash": "gemini-3.8-flash-medium",
+}
+DEFAULT_MODEL: Final = "pro"
+TIMEOUT_SECONDS: Final = 600
+MAX_ANSWER_CHARS: Final = 60_000
+# The prompt goes on the command line, which Windows caps at 32,767 characters with everything else on it.
+# Files are passed by path and Gemini reads them itself, so a prompt never needs to carry a document.
+MAX_PROMPT_CHARS: Final = 24_000
+
+READ_ONLY_SETTINGS: Final = {
+    "agentMode": "",  # unset means "auto" in print mode, which accepts file edits on its own
+    "toolPermission": "request-review",
+    "allowNonWorkspaceAccess": False,
+    "permissions": {
+        "allow": ["read_file(*)"],
+        "ask": [],
+        "deny": ["write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)", "execute_url(*)"],
+    },
+}
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiAnswer:
+    text: str
+    ok: bool
+    model: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+def find_agy() -> str | None:
+    found = shutil.which("agy")
+    if found:
+        return found
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+    return str(local) if local.is_file() else None
+
+
+def write_settings(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(READ_ONLY_SETTINGS, indent=2), encoding="utf-8")
+    return path
+
+
+def parse_answer(line: str, model: str) -> GeminiAnswer:
+    """The JSON line of `agy -p --output-format json`."""
+    try:
+        data = json.loads(line)
+    except json.JSONDecodeError:
+        return GeminiAnswer(f"Gemini gave no readable answer. {line.strip()[-300:]}".strip(), False, model)
+    if not isinstance(data, dict):
+        return GeminiAnswer("Gemini gave no readable answer.", False, model)
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    assert isinstance(usage, dict)
+    text = str(data.get("response") or data.get("error") or "").strip()[:MAX_ANSWER_CHARS]
+    ok = data.get("status") == "SUCCESS" and bool(text)
+    return GeminiAnswer(text or "Gemini answered with no text.", ok, model,
+                        usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
+                        usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None)
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiCli:
+    """One read-only `agy -p` run per question, from `workdir` with `extra_dirs` readable."""
+
+    settings: Path  # write_settings(...)
+    workdir: Path
+    extra_dirs: tuple[Path, ...] = ()
+    exe: str | None = field(default_factory=find_agy)
+
+    def available(self) -> bool:
+        return self.exe is not None and self.settings.is_file()
+
+    def args(self, prompt: str, model: str, timeout: int) -> list[str]:
+        if len(prompt) > MAX_PROMPT_CHARS:
+            prompt = prompt[:MAX_PROMPT_CHARS] + "\n[cut: the request was too long; ask for the rest by file path]"
+        args = [self.exe or "agy", "-p", prompt, "--output-format", "json", "--model", MODELS.get(model, model),
+                "--print-timeout", f"{max(30, timeout - 10)}s", "--disable-slash-commands", "--sandbox",
+                "--settings", str(self.settings)]
+        for directory in self.extra_dirs:
+            args += ["--add-dir", str(directory)]
+        return args
+
+    def ask(self, prompt: str, model: str = DEFAULT_MODEL, timeout: int = TIMEOUT_SECONDS) -> GeminiAnswer:
+        if not self.available():
+            return GeminiAnswer("Gemini (Antigravity CLI) is not installed or set up on this computer.", False, model)
+        try:
+            process = subprocess.Popen(self.args(prompt, model, timeout), stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.workdir)
+        except OSError as exc:
+            return GeminiAnswer(f"Gemini could not start: {exc}", False, model)
+        timer = threading.Timer(timeout, process.kill)
+        timer.start()
+        line = ""
+        try:
+            assert process.stdout is not None
+            for raw in process.stdout:
+                text = raw.decode("utf-8", errors="replace").strip()
+                if text.startswith("{"):
+                    line = text
+                    break
+        finally:
+            timer.cancel()
+            process.kill()  # agy prints its answer and then does not exit by itself
+            process.wait()
+        if not line:
+            return GeminiAnswer(f"Gemini gave no answer within {timeout // 60} minutes.", False, model)
+        return parse_answer(line, model)
+
+
+TOOL_INSTRUCTIONS: Final = (
+    "Gemini: you can ask Google's Gemini with the ask_gemini tool, model pro (Gemini 4, strong, with a very "
+    "large context) or flash (fast and cheap). Use it whenever it fits a part better than you or your team: "
+    "reading very long documents or many files at once, PDFs and images, a second opinion on a hard answer, or "
+    "a fresh angle on a problem. Give it a self-contained question with the full paths of the files to read, "
+    "never the documents themselves; it can read the vault and the projects but changes nothing. Subagents "
+    "can call it too. Check what it says before you rely on it, and say in your answer which part came from "
+    "Gemini."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiChat:
+    """A whole request answered by Gemini (the router's `gemini`), with the memory index and the chat so far.
+    Like the local model it has no Claude session, so the next Claude turn gets these turns as history."""
+
+    cli: GeminiCli
+    memory: Path | None = None  # the vault's memory folder; read, never written
+
+    def available(self) -> bool:
+        return self.cli.available()
+
+    def chat(self, prompt: str, history: Sequence[Turn]) -> RunResult:
+        memory = ""
+        if self.memory is not None:
+            try:
+                memory = (self.memory / MEMORY_INDEX).read_text(encoding="utf-8")
+            except OSError:
+                memory = ""
+        turns = [("User" if t.role == "user" else "Jarvis", t.text) for t in history if t.role == "user" or t.ok]
+        answer = self.cli.ask(history_prompt(prompt, memory, turns[-12:]), DEFAULT_MODEL)
+        return RunResult(answer.text, answer.ok, input_tokens=answer.input_tokens,
+                         output_tokens=answer.output_tokens, model=GEMINI)
+
+
+def history_prompt(prompt: str, memory: str, turns: Sequence[tuple[str, str]]) -> str:
+    """A whole request for Gemini: the memory index and the chat so far go in front, since agy keeps no
+    session for Jarvis. `turns` are (who, text) pairs, newest last."""
+    parts = ["You are Jarvis, the user's personal assistant, answering in the Jarvis interface through Gemini. "
+             "You can read files but change nothing. Answer in the language of the request. Be concise."]
+    if memory.strip():
+        parts.append(f"Background from your memory note. Use it, but do not reply to it:\n<jarvis_memory>\n"
+                     f"{memory.strip()[:6000]}\n</jarvis_memory>")
+    if turns:
+        lines = "\n\n".join(f"{who}: {text}" for who, text in turns)[-12000:]
+        parts.append(f"Earlier in this chat:\n<earlier_turns>\n{lines}\n</earlier_turns>")
+    parts.append(f"The user's request:\n{prompt}")
+    return "\n\n".join(parts)

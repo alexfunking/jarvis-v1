@@ -233,7 +233,7 @@ def create_app(
         _, rest = tasks.split_override(prompt)
         if not rest.strip() or rest.lstrip().startswith("/"):
             raise HTTPException(status_code=400,
-                                detail="start with /haiku, /sonnet, /opus or /local, or with no slash")
+                                detail="start with /haiku, /sonnet, /opus, /local or /gemini, or with no slash")
         task = task_queue.submit(prompt, request.conversation_id)
         if task is None:
             raise HTTPException(status_code=404, detail="no such conversation")
@@ -330,10 +330,20 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     memory = vault / tasks.MEMORY_DIR if vault else None
     data = settings.data_dir
     chats = data / "chats"
+    from jarvis.brain import gemini as gemini_mod
+    from jarvis.brain import gemini_mcp
+
     changes = bool(approval_secret) and settings.changes
-    approvals_config = write_config(
-        data / "mcp.json", f"http://{settings.host}:{settings.port}/api/approvals/ask", approval_secret,
-        sys.executable) if changes else None
+    # Gemini through Antigravity CLI, read-only, when agy is installed: a tool for Claude and a router choice.
+    gemini_cli = gemini_mod.GeminiCli(gemini_mod.write_settings(data / "gemini-settings.json"), vault or projects,
+                                      (projects,) if vault else ())
+    use_gemini = settings.gemini and gemini_cli.available()
+    extra = {gemini_mcp.SERVER_NAME: gemini_mcp.server_entry(gemini_cli.settings, gemini_cli.workdir,
+                                                             gemini_cli.extra_dirs, sys.executable)} if use_gemini else {}
+    mcp_file = write_config(
+        data / "mcp.json", f"http://{settings.host}:{settings.port}/api/approvals/ask",
+        approval_secret if changes else "", sys.executable, extra) if changes or use_gemini else None
+    approvals_config = mcp_file if changes else None
     # Skills live in the vault (the backup reads the synced copy); each request loads a fresh plugin copy.
     skills_dir = skills.source_dir(vault) if vault is not None else None
     if skills_dir is not None and not settings.backup:
@@ -348,8 +358,12 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         oauth_token=settings.claude_oauth_token,
         memory=memory,
         memory_writable=not settings.backup,
-        team_file=team.write_team_file(data / "team.json"),
+        team_file=team.write_team_file(data / "team.json", extra_tools=(gemini_mcp.TOOL,) if use_gemini else ()),
         approvals_config=approvals_config,
+        mcp_config=mcp_file if use_gemini else None,
+        mcp_tools=(gemini_mcp.TOOL,) if use_gemini else (),
+        mcp_instructions=gemini_mod.TOOL_INSTRUCTIONS if use_gemini else "",
+        gemini_route=use_gemini,
         skills_dir=skills_dir,
         skills_plugin=data / "skills-plugin" if skills_dir is not None else None,
         skills_imported=data / "imported-skills",
@@ -358,7 +372,8 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats),
-                            log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir)
+                            log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir,
+                            gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None)
     return queue, agent
 
 
