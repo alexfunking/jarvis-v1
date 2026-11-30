@@ -70,11 +70,12 @@ REVIEW_MODEL: Final = "sonnet"
 REVIEW_IDLE_SECONDS: Final = 30 * 60
 REVIEW_CONTEXT_TURNS: Final = 2  # already reviewed turns shown before the new ones, for context
 TEAM_LEADERS: Final = ("sonnet", "opus")  # main models that may split a request among subagents
-OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local)\b\s*", re.IGNORECASE)
+GEMINI: Final = "gemini"  # a whole request answered by Gemini (gemini.py), read-only
+OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local|gemini)\b\s*", re.IGNORECASE)
 
 ROUTER_PROMPT: Final = """\
 You choose which model answers a request sent to a personal assistant. Reply with one word only.
-{local}haiku: greetings, quick facts, short lookups, a status question answered from one file.
+{local}{gemini}haiku: greetings, quick facts, short lookups, a status question answered from one file.
 sonnet: most work: explaining, summarizing, reading several notes or files, writing, planning, ordinary code questions,
 and any request to remember, update or forget something.
 opus: hard problems: math or proofs, deep technical or design decisions, debugging tricky code, long multi-step analysis.
@@ -89,8 +90,16 @@ ROUTER_LOCAL_LINE: Final = (
 )
 
 
-def router_prompt(local: bool) -> str:
-    return ROUTER_PROMPT.replace("{local}", ROUTER_LOCAL_LINE if local else "")
+ROUTER_GEMINI_LINE: Final = (
+    "gemini: Google's Gemini, which can read files but changes nothing: reading a very long document or many "
+    "files at once, PDFs and images, or a request that asks for Gemini or a second opinion. Never for a request "
+    "to change, create, remember or forget something.\n"
+)
+
+
+def router_prompt(local: bool, gemini: bool = False) -> str:
+    return (ROUTER_PROMPT.replace("{local}", ROUTER_LOCAL_LINE if local else "")
+            .replace("{gemini}", ROUTER_GEMINI_LINE if gemini else ""))
 
 
 CHANGES_LINE: Final = (
@@ -203,8 +212,8 @@ def split_override(prompt: str) -> tuple[str | None, str]:
     return match[1].lower(), prompt[match.end():]
 
 
-def parse_route(answer: str, local: bool = False) -> str:
-    choices = (*MODELS, LOCAL) if local else MODELS
+def parse_route(answer: str, local: bool = False, gemini: bool = False) -> str:
+    choices = (*MODELS, *([LOCAL] if local else []), *([GEMINI] if gemini else []))
     words = re.findall(r"[a-z]+", answer.lower())
     return next((word for word in words if word in choices), DEFAULT_MODEL)
 
@@ -243,7 +252,7 @@ def with_history(prompt: str, turns: Sequence[Turn]) -> str:
         return prompt
     history = "\n\n".join(lines)[-MAX_HISTORY_CHARS:]
     return (
-        "Earlier in this chat, answered elsewhere (a local model or the backup Jarvis):\n"
+        "Earlier in this chat, answered elsewhere (a local model, Gemini or the backup Jarvis):\n"
         f"<earlier_turns>\n{history}\n</earlier_turns>\n\n"
         f"The user's new request:\n{prompt}"
     )
@@ -287,6 +296,12 @@ class ClaudeCode:
     skills_imported: Path | None = None  # the user's skills copied in (data/imported-skills); never written
     # Where Jarvis keeps his artifacts (artifacts.py); written freely, only where memory is writable.
     artifacts_dir: Path | None = None
+    # MCP servers for chat requests (data/mcp.json): the tools allowed from them, like Gemini's ask_gemini, and
+    # what the system prompt says about them. With changes on, approvals_config is the same file.
+    mcp_config: Path | None = None
+    mcp_tools: tuple[str, ...] = ()
+    mcp_instructions: str = ""
+    gemini_route: bool = False  # the router may answer gemini (a GeminiChat is set on the queue)
     exe: str | None = field(default_factory=find_claude)
 
     def ask_args(self, session_id: str, resume: bool, model: str) -> list[str]:
@@ -300,6 +315,7 @@ class ClaudeCode:
         writes_memory = self.memory is not None and self.memory_writable
         skills = self.skills_plugin if workshop and self.skills_dir is not None else None
         artifacts = self.artifacts_dir if workshop and writes_memory else None
+        mcp_tools = self.mcp_tools if workshop and self.mcp_config is not None else ()
         if changes and self.approvals_config is not None:
             # "default": what no rule allows becomes a permission prompt, answered by the approval tool.
             args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(self.approvals_config),
@@ -307,6 +323,8 @@ class ClaudeCode:
             tools = CHANGE_TOOLS
         else:
             args = ["--model", model, "--permission-mode", "dontAsk"]
+            if mcp_tools and self.mcp_config is not None:
+                args += ["--mcp-config", str(self.mcp_config), "--strict-mcp-config"]
             tools = MEMORY_TOOLS if writes_memory or artifacts else READ_ONLY_TOOLS
         extra_tools = [name for name, on in (("Agent", team), ("Skill", skills is not None)) if on]
         args += ["--tools", ",".join([tools, *extra_tools])]
@@ -315,6 +333,7 @@ class ClaudeCode:
             allowed.append(f"Edit({SKILLS_DIR}/**)")
         if artifacts is not None:
             allowed.append(artifact_rule(artifacts))
+        allowed += mcp_tools  # MCP tools such as ask_gemini, used without an approval
         if allowed:
             args += ["--allowedTools", *allowed]
         if team and self.team_file is not None:
@@ -323,7 +342,7 @@ class ClaudeCode:
             args += ["--plugin-dir", str(skills)]
         args += session
         parts = (self.instructions, TEAM_INSTRUCTIONS if team else "", SKILL_INSTRUCTIONS if skills else "",
-                 artifact_instructions(artifacts) if artifacts else "")
+                 artifact_instructions(artifacts) if artifacts else "", self.mcp_instructions if mcp_tools else "")
         instructions = " ".join(part for part in parts if part)
         if instructions:
             args += ["--append-system-prompt", instructions]
@@ -360,9 +379,9 @@ class ClaudeCode:
         """The model for a request, chosen by Haiku with no tools; Sonnet when that call fails."""
         result = self._run(
             ["--model", "haiku", "--tools", "", "--no-session-persistence"],
-            router_prompt(local) + prompt[:2000], ROUTER_TIMEOUT_SECONDS,
+            router_prompt(local, self.gemini_route) + prompt[:2000], ROUTER_TIMEOUT_SECONDS,
         )
-        return parse_route(result.answer, local) if result.ok else DEFAULT_MODEL
+        return parse_route(result.answer, local, self.gemini_route) if result.ok else DEFAULT_MODEL
 
     def ask(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
         stdin = prompt if resume else with_memory(prompt, self.read_memory())
@@ -445,10 +464,12 @@ class TaskQueue:
         clock: Callable[[], float] = time.time,
         local: LocalModel | None = None,
         artifacts_dir: Path | None = None,
+        gemini: LocalModel | None = None,  # gemini.GeminiChat: same shape as the local model
     ) -> None:
         self._agent = agent
         self._artifacts_dir = artifacts_dir
         self._local = local
+        self._gemini = gemini
         self.conversations = conversations
         self._log_path = log_path
         self._clock = clock
@@ -498,8 +519,11 @@ class TaskQueue:
                 model = self._agent.route(prompt, local)
             if model == LOCAL and not local:
                 model = LOCAL_FALLBACK
-            if model == LOCAL and self._local is not None:
-                result = self._local.chat(prompt, conversation.turns)
+            if model == GEMINI and (self._gemini is None or not self._gemini.available()):
+                model = DEFAULT_MODEL
+            other = self._local if model == LOCAL else self._gemini if model == GEMINI else None
+            if other is not None:  # no Claude session: the next Claude turn gets these turns as history
+                result = other.chat(prompt, conversation.turns)
                 session_id, claude_saw_all = conversation.session_id, False
             else:
                 unseen = conversation.unseen_by_claude()

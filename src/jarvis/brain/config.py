@@ -58,6 +58,9 @@ class Settings:
     # Changes: on the desktop Jarvis may edit files and run commands, each one only after the user approves it
     # in the interface (approvals.py). JARVIS_CHANGES=0 turns it off; the backup never changes anything.
     changes: bool = False
+    # Gemini through Antigravity CLI (gemini.py), used when agy is installed and logged in. JARVIS_GEMINI=0 turns
+    # it off.
+    gemini: bool = True
 
     @property
     def backup(self) -> bool:
@@ -120,6 +123,7 @@ class Settings:
             telegram_token=get("TELEGRAM_BOT_TOKEN") or jobfinder_env.get("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=get("TELEGRAM_CHAT_ID") or jobfinder_env.get("TELEGRAM_CHAT_ID", ""),
             changes=role == "desktop" and (get("JARVIS_CHANGES") or "1").lower() not in ("0", "off", "false", "no"),
+            gemini=(get("JARVIS_GEMINI") or "1").lower() not in ("0", "off", "false", "no"),
         )
 
 

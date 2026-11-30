@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,12 +43,18 @@ def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
     return deny("The Jarvis interface could not be asked for approval, so this change was not made.")
 
 
-def write_config(path: Path, url: str, secret: str, python: str) -> Path:
-    """The `--mcp-config` file that starts this server. It holds the approval secret, so it lives in data/."""
-    config = {"mcpServers": {SERVER_NAME: {
-        "command": python, "args": ["-m", "jarvis.brain.approve_mcp"],
-        "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret},
-    }}}
+def write_config(path: Path, url: str, secret: str, python: str,
+                 extra: Mapping[str, dict[str, object]] | None = None) -> Path:
+    """The `--mcp-config` file: this server when there is a secret, plus `extra` servers (like Gemini's). It
+    holds the approval secret, so it lives in data/."""
+    servers: dict[str, object] = {}
+    if secret:
+        servers[SERVER_NAME] = {
+            "command": python, "args": ["-m", "jarvis.brain.approve_mcp"],
+            "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret},
+        }
+    servers.update(extra or {})
+    config = {"mcpServers": servers}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return path
