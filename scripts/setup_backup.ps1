@@ -66,14 +66,5 @@ try { uv sync; if ($LASTEXITCODE -ne 0) { throw 'uv sync failed.' } } finally { 
 & (Join-Path $PSScriptRoot 'register_task.ps1')
 Start-ScheduledTask -TaskName 'Jarvis Brain'
 
-$edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-          "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($edge) {
-    $shell = New-Object -ComObject WScript.Shell
-    $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Jarvis.lnk'))
-    $link.TargetPath = $edge
-    $link.Arguments = "--app=http://127.0.0.1:$Port/"
-    $link.Save()
-    Write-Output 'Jarvis shortcut added to the desktop.'
-}
+& (Join-Path $PSScriptRoot 'make_shortcut.ps1')  # starts the Brain if needed, then opens Jarvis
 Write-Output "Done. Open Jarvis from the shortcut: it uses the desktop when it answers and this laptop when it does not."

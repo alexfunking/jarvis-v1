@@ -30,7 +30,9 @@ uv run jarvis-brain
 
 The server listens on `JARVIS_HOST` (127.0.0.1 on the desktop) plus any `JARVIS_EXTRA_HOSTS` (the desktop's Tailscale address, so the laptop and phone reach it; allow the port only from 100.64.0.0/10), and every `/api` call needs `Authorization: Bearer <JARVIS_TOKEN>`. The page asks for the token once and keeps it in the browser. A browser can open it as an app (Edge or Chrome: `--app=http://<host>:8700/`, or "Install app").
 
-To start the Brain at logon and restart it if it stops, run `scripts/register_task.ps1` once. It registers `scripts/brain.ps1` as the `Jarvis Brain` scheduled task (log in `data/brain.log`).
+To start the Brain at logon and restart it if it stops, run `scripts/register_task.ps1` once. It registers `scripts/brain.ps1` as the `Jarvis Brain` scheduled task (log in `data/brain.log`). After an update, `scripts/restart_brain.ps1` restarts it cleanly.
+
+`scripts/make_shortcut.ps1` puts a Jarvis shortcut on the desktop and in the Start menu. Opening it starts the Brain if it is not running, then opens Jarvis as an app window.
 
 ### The laptop backup
 
