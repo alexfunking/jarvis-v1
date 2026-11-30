@@ -1,6 +1,9 @@
 # Local-first sync between the desktop and the laptop
 
-Status: design, decided 29.11.2026. No code yet.
+Status: design decided 29.11.2026. Built 1.12.2026: step 1 (ids, origin, tombstones and merge rules for
+conversations) and step 3 (the sync listener, client and 5-minute loop) for conversations, in `conversations.py`
+and `sync.py`. Not yet: the run log and daily markers in step 1, step 2 (job-finder), step 4 (daily claims),
+the live test between the two computers (step 5) and step 6.
 
 ## The decision
 

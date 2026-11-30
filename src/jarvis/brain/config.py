@@ -62,6 +62,17 @@ class Settings:
     # it off.
     gemini: bool = True
     web: bool = True  # WebSearch and WebFetch for chat requests and the team; JARVIS_WEB=0 turns them off
+    # Sync with the other computer (sync.py, docs/sync.md). On only with all of JARVIS_SYNC_HOST (this computer's
+    # Tailscale address), JARVIS_PEER_URL and JARVIS_SYNC_TOKEN set.
+    origin: str = "desktop"  # JARVIS_ORIGIN: desktop or laptop, on every record this computer makes
+    sync_host: str = ""
+    sync_port: int = 8710
+    peer_url: str = ""
+    sync_token: str = ""
+
+    @property
+    def sync(self) -> bool:
+        return bool(self.sync_host and self.peer_url and self.sync_token)
 
     @property
     def backup(self) -> bool:
@@ -97,6 +108,19 @@ class Settings:
         local_model = get("JARVIS_LOCAL_MODEL") or "gemma4:latest"
         jobfinder_path = jobfinder_dir if jobfinder_dir.is_absolute() else (base / jobfinder_dir).resolve()
         jobfinder_env = read_env_file(jobfinder_path / ".env")
+        origin = get("JARVIS_ORIGIN") or ("laptop" if role == "backup" else "desktop")
+        if origin not in ("desktop", "laptop"):
+            raise ConfigError(f"JARVIS_ORIGIN must be desktop or laptop, got {origin!r}")
+        sync_host, sync_token = get("JARVIS_SYNC_HOST"), get("JARVIS_SYNC_TOKEN")
+        if sync_host in ("0.0.0.0", "::"):
+            raise ConfigError("JARVIS_SYNC_HOST must be this computer's Tailscale address, never all addresses")
+        if sync_token and len(sync_token) < 24:
+            raise ConfigError("JARVIS_SYNC_TOKEN must be a random value of at least 24 characters")
+        if sync_token and sync_token == token:
+            raise ConfigError("JARVIS_SYNC_TOKEN must differ from JARVIS_TOKEN")
+        sync_port_text = get("JARVIS_SYNC_PORT") or "8710"
+        if not sync_port_text.isdigit():
+            raise ConfigError(f"JARVIS_SYNC_PORT must be a number, got {sync_port_text!r}")
         brief_time = get("BRIEF_TIME") or "07:30"
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", brief_time):
             raise ConfigError(f"BRIEF_TIME must look like 07:30, got {brief_time!r}")
@@ -126,6 +150,11 @@ class Settings:
             changes=role == "desktop" and (get("JARVIS_CHANGES") or "1").lower() not in ("0", "off", "false", "no"),
             gemini=(get("JARVIS_GEMINI") or "1").lower() not in ("0", "off", "false", "no"),
             web=(get("JARVIS_WEB") or "1").lower() not in ("0", "off", "false", "no"),
+            origin=origin,
+            sync_host=sync_host,
+            sync_port=int(sync_port_text),
+            peer_url=get("JARVIS_PEER_URL").rstrip("/"),
+            sync_token=sync_token,
         )
 
 

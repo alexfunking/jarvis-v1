@@ -162,7 +162,7 @@ def _app(role: str = "desktop", queue: tasks.TaskQueue | None = None) -> TestCli
 def test_role_and_cors() -> None:
     client = _app()
     assert client.get("/api/role").status_code == 401
-    assert client.get("/api/role", headers=AUTH).json() == {"role": "desktop", "primary": ""}
+    assert client.get("/api/role", headers=AUTH).json() == {"role": "desktop", "primary": "", "sync": False}
     preflight = {"Origin": "http://127.0.0.1:8700", "Access-Control-Request-Method": "POST",
                  "Access-Control-Request-Headers": "authorization,content-type"}
     allowed = client.options("/api/tasks", headers=preflight)
@@ -171,7 +171,8 @@ def test_role_and_cors() -> None:
     assert "access-control-allow-origin" not in other.headers
     # CORS does not open the data: a cross-origin call without the token is still refused.
     assert client.get("/api/status", headers={"Origin": "http://127.0.0.1:8700"}).status_code == 401
-    assert _app("backup").get("/api/role", headers=AUTH).json() == {"role": "backup", "primary": "http://100.1.2.3:8700"}
+    assert _app("backup").get("/api/role", headers=AUTH).json() == {
+        "role": "backup", "primary": "http://100.1.2.3:8700", "sync": False}
 
 
 def test_backup_chats_are_imported_and_reviewed_for_memory() -> None:

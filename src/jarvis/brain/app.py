@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from jarvis.brain import approvals, brief, inbox, skills, status, tasks, team
+from jarvis.brain import approvals, brief, inbox, skills, status, sync, tasks, team
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
@@ -74,12 +74,27 @@ def review_check(review: tasks.Review | None) -> status.Check:
     return status.Check("Memory review", review.ok, f"{when} · {review.chats} chat{plural}")
 
 
+def sync_check(result: sync.SyncResult | None) -> status.Check:
+    if result is None:
+        return status.Check("Sync", True, "starting")
+    when = time.strftime("%H:%M", time.localtime(result.at))
+    if not result.reachable:
+        return status.Check("Sync", True, f"{when} · other computer off")
+    if not result.ok:
+        return status.Check("Sync", False, f"{when} · failed")
+    return status.Check("Sync", True, f"{when} · in {result.pulled}, out {result.pushed}")
+
+
 def live_status(
     settings: Settings, queue: tasks.TaskQueue | None = None, daily: brief.DailyBrief | None = None,
+    sync_client: sync.SyncClient | None = None,
 ) -> StatusSource:
+    def sync_checks() -> list[status.Check]:
+        return [sync_check(sync_client.last)] if sync_client is not None else []
+
     if settings.backup:
         return lambda: status.Status(
-            checks=[status.Check("Laptop (backup Brain)", True, "online"), status.tailscale_check()],
+            checks=[status.Check("Laptop (backup Brain)", True, "online"), status.tailscale_check(), *sync_checks()],
             last_run=None, open_jobs=None, phases=status.roadmap_phases(status.read_text(settings.roadmap_path)),
         )
 
@@ -93,6 +108,7 @@ def live_status(
                 status.ollama_check(),
                 *([review_check(queue.last_review)] if queue is not None else []),
                 *([brief_check(daily, settings.brief_time)] if daily is not None else []),
+                *sync_checks(),
             ],
             last_run=status.last_daily_run(log),
             open_jobs=_open_jobs(settings.jobfinder_dir),
@@ -163,6 +179,7 @@ def create_app(
     role: str = "desktop",
     primary_url: str = "",
     cors_origins: Sequence[str] = (),
+    sync_on: bool = False,
     daily: brief.DailyBrief | None = None,
     approval_store: approvals.ApprovalStore | None = None,
     approval_secret: str = "",
@@ -218,8 +235,9 @@ def create_app(
         return {"token": claimed}
 
     @app.get("/api/role", dependencies=[Depends(require_token)])
-    def get_role() -> dict[str, str]:
-        return {"role": role, "primary": primary_url}
+    def get_role() -> dict[str, object]:
+        # With sync on, chats reach the other computer by sync, so the page does not move them itself.
+        return {"role": role, "primary": primary_url, "sync": sync_on}
 
     brief_lock = threading.Lock()
 
@@ -404,7 +422,8 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     )
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
-    queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats),
+    queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats,
+                                                     origin=settings.origin, review_all=not settings.backup),
                             log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir,
                             gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None)
     return queue, agent
@@ -490,15 +509,25 @@ def main() -> int:
     if not settings.backup and settings.vault_dir is not None:
         threading.Thread(target=_review_forever, args=(queue,), daemon=True).start()
     daily = _daily_brief(settings, queue, agent)
+    # Sync with the other computer: its own listener on the Tailscale address, its own token (sync.py).
+    sync_client = None
+    if settings.sync:
+        sync_app = sync.build_sync_app(queue.conversations, settings.sync_token, settings.origin)
+        threading.Thread(target=_serve_forever, args=(sync_app, settings.sync_host, settings.sync_port),
+                         daemon=True).start()
+        sync_client = sync.SyncClient(settings.peer_url, settings.sync_token, settings.origin, queue.conversations,
+                                      settings.data_dir / "sync-state.json")
+        threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily),
+        live_status(settings, queue, daily, sync_client),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
         (lambda key, name: False) if settings.backup else lambda key, name: inbox.answer(settings.jobfinder_dir, key, name),
         queue,
         role=settings.role,
         primary_url=settings.primary_url,
         cors_origins=settings.cors_origins,
+        sync_on=settings.sync,
         daily=daily,
         approval_store=approvals.ApprovalStore() if approval_secret else None,
         approval_secret=approval_secret,
@@ -510,7 +539,8 @@ def main() -> int:
     for extra in settings.extra_hosts:
         threading.Thread(target=_serve_forever, args=(app, extra, settings.port), daemon=True).start()
     hosts = ", ".join(f"http://{h}:{settings.port}/" for h in (settings.host, *settings.extra_hosts))
-    print(f"Jarvis Brain ({settings.role}) on {hosts}")
+    print(f"Jarvis Brain ({settings.role}, origin {settings.origin}) on {hosts}"
+          + (f"; sync on {settings.sync_host}:{settings.sync_port} with {settings.peer_url}" if settings.sync else ""))
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
     return 0
 

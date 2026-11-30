@@ -531,7 +531,7 @@
 
   // Which Brain answers. The page served by the backup on the laptop tries the desktop first ("primary")
   // and uses its own server ("") while the desktop does not answer.
-  let role = null, primary = "", base = "", syncing = false;
+  let role = null, primary = "", base = "", syncing = false, synced = false;
 
   async function api(path, body, method, at) {
     const target = at === undefined ? base : at;
@@ -1099,7 +1099,7 @@
   }
   async function pickNode() {
     if (role === null) {
-      try { const r = await api("/api/role", undefined, undefined, ""); role = r.role; primary = r.primary || ""; }
+      try { const r = await api("/api/role", undefined, undefined, ""); role = r.role; primary = r.primary || ""; synced = Boolean(r.sync); }
       catch (err) { if (err.message === "unauthorized") return; role = "desktop"; }
     }
     if (role !== "backup" || !primary) { setNode(); return; }
@@ -1107,7 +1107,7 @@
     const before = base;
     base = await desktopAnswers() ? primary : "";
     setNode();
-    if (base) await moveBackupChats();
+    if (base && !synced) await moveBackupChats();  // with sync on, sync carries the chats
     if (before !== base && greeted) {
       say("ai", base ? "The desktop is back; Jarvis answers from it again."
                      : "The desktop is off, so the backup on this laptop answers: Claude only, no inbox, and memory is saved when the desktop is back.");
