@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from jarvis.brain import approvals, brief, inbox, skills, status, sync, tasks, team
 from jarvis.brain import artifacts as artifact_store
+from jarvis.brain import daily as daily_mod
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.local import OllamaChat
@@ -82,7 +83,8 @@ def sync_check(result: sync.SyncResult | None) -> status.Check:
         return status.Check("Sync", True, f"{when} · other computer off")
     if not result.ok:
         return status.Check("Sync", False, f"{when} · failed")
-    return status.Check("Sync", True, f"{when} · in {result.pulled}, out {result.pushed}")
+    jobs = f" · jobs in {result.jobs_in}, out {result.jobs_out}" if result.jobs_in or result.jobs_out else ""
+    return status.Check("Sync", True, f"{when} · chats in {result.pulled}, out {result.pushed}{jobs}")
 
 
 def live_status(
@@ -166,6 +168,15 @@ class ApprovalAnswer(BaseModel):
     approve: bool
 
 
+class DailyClaim(BaseModel):
+    task: str = Field(max_length=40)
+
+
+class DailyDone(BaseModel):
+    task: str = Field(max_length=40)
+    ok: bool
+
+
 class PairClaim(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
@@ -184,6 +195,7 @@ def create_app(
     approval_store: approvals.ApprovalStore | None = None,
     approval_secret: str = "",
     artifacts_dir: Path | None = None,
+    daily_tasks: daily_mod.DailyCoordinator | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -353,6 +365,25 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
 
+    # Daily tasks, one run per day across both computers (daily.py): job-finder's daily.cmd asks here first
+    # (scripts\jarvis-daily), and reports at the end.
+    def coordinator() -> daily_mod.DailyCoordinator:
+        if daily_tasks is None:
+            raise HTTPException(status_code=404, detail="daily claims are off on this Brain")
+        return daily_tasks
+
+    @app.post("/api/daily/claim", dependencies=[Depends(require_token)])
+    def claim_daily(request: DailyClaim) -> dict[str, object]:
+        try:
+            result = coordinator().claim(request.task)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"granted": result.granted, "reason": result.reason}
+
+    @app.post("/api/daily/done", dependencies=[Depends(require_token)])
+    def daily_done(request: DailyDone) -> dict[str, bool]:
+        return {"recorded": coordinator().done(request.task, request.ok) is not None}
+
     # Artifacts: the page fetches one with the token and shows it in a sandboxed frame (no access to the page).
     @app.get("/api/artifacts", dependencies=[Depends(require_token)])
     def list_artifacts() -> list[dict[str, object]]:
@@ -460,14 +491,23 @@ def _daily_brief(settings: Settings, queue: tasks.TaskQueue, agent: brief.Comple
                             state_path=settings.data_dir / "brief.json", log=queue.write_log)
 
 
-def _brief_forever(daily: brief.DailyBrief, at: tuple[int, int], lock: threading.Lock) -> None:
+def _brief_forever(daily: brief.DailyBrief, at: tuple[int, int], lock: threading.Lock,
+                   tasks_today: daily_mod.DailyCoordinator | None = None) -> None:
+    """The brief once a day; with the other computer around, only on the one that claims it first."""
+    skipped_day = ""
     while True:
         time.sleep(BRIEF_CHECK_SECONDS)
         now = datetime.now().astimezone()
-        if not daily.due(now, at) or not lock.acquire(blocking=False):
+        today = now.date().isoformat()
+        if skipped_day == today or not daily.due(now, at) or not lock.acquire(blocking=False):
             continue
         try:
-            daily.run(now)
+            if tasks_today is not None and not tasks_today.claim("brief").granted:
+                skipped_day = today  # the other computer sends it today
+                continue
+            result = daily.run(now)
+            if tasks_today is not None:
+                tasks_today.done("brief", result.ok)
         except Exception as exc:  # the thread must outlive one bad morning
             print(f"daily brief failed: {exc}", file=sys.stderr)
         finally:
@@ -511,13 +551,19 @@ def main() -> int:
     daily = _daily_brief(settings, queue, agent)
     # Sync with the other computer: its own listener on the Tailscale address, its own token (sync.py).
     sync_client = None
+    markers = daily_mod.DailyMarkers(settings.data_dir / "daily.json", settings.origin)
     if settings.sync:
-        sync_app = sync.build_sync_app(queue.conversations, settings.sync_token, settings.origin)
+        jobs = sync.JobFinderData.at(settings.jobfinder_dir) if (settings.jobfinder_dir / "pyproject.toml").exists() \
+            else None
+        sync_app = sync.build_sync_app(queue.conversations, settings.sync_token, settings.origin, jobs, markers,
+                                       queue.run_log)
         threading.Thread(target=_serve_forever, args=(sync_app, settings.sync_host, settings.sync_port),
                          daemon=True).start()
         sync_client = sync.SyncClient(settings.peer_url, settings.sync_token, settings.origin, queue.conversations,
-                                      settings.data_dir / "sync-state.json")
+                                      settings.data_dir / "sync-state.json", jobs=jobs, markers=markers,
+                                      runs=queue.run_log)
         threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
+    tasks_today = daily_mod.DailyCoordinator(markers, sync_client)
     app = create_app(
         settings.token,
         live_status(settings, queue, daily, sync_client),
@@ -532,10 +578,11 @@ def main() -> int:
         approval_store=approvals.ApprovalStore() if approval_secret else None,
         approval_secret=approval_secret,
         artifacts_dir=artifact_folder(settings),
+        daily_tasks=tasks_today,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),
-                                                       app.state.brief_lock), daemon=True).start()
+                                                       app.state.brief_lock, tasks_today), daemon=True).start()
     for extra in settings.extra_hosts:
         threading.Thread(target=_serve_forever, args=(app, extra, settings.port), daemon=True).start()
     hosts = ", ".join(f"http://{h}:{settings.port}/" for h in (settings.host, *settings.extra_hosts))

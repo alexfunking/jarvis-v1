@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 jarvis-brain = "jarvis.brain.app:main"
+jarvis-daily = "jarvis.brain.daily_cli:main"
 
 [tool.uv.sources]
 job-finder = { path = "../job-finder", editable = true }

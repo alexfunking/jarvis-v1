@@ -108,6 +108,58 @@ def test_a_wrong_token_or_same_origin_fails_without_moving_cursors(tmp_path: Pat
     assert "same JARVIS_ORIGIN" in itself.sync_once().reason
 
 
+def test_job_finder_data_moves_both_ways_in_pages(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from jobfinder.models import Job
+    from jobfinder.storage import JobStore
+
+    def job(job_id: str) -> Job:
+        return Job(source="greenhouse", slug="acme", job_id=job_id, company="Acme", title="Engineer",
+                   location="Tel Aviv", url=f"https://example.test/{job_id}", description_text="Build.")
+
+    desktop_jobs = sync.JobFinderData.at(tmp_path / "desktop-jf")
+    laptop_jobs = sync.JobFinderData.at(tmp_path / "laptop-jf")
+    seen = datetime(2026, 11, 30, 7, 0, tzinfo=UTC)
+    store = JobStore.open(desktop_jobs.db)
+    store.record_board("greenhouse", "acme", [job(str(i)) for i in range(sync.JOBS_PAGE + 3)], seen)  # > one page
+    store.mark_digest_sent(["greenhouse:acme:1"], seen)
+    store.close()
+    store = JobStore.open(laptop_jobs.db)
+    store.save_digest_answer("greenhouse:acme:2", "applied", seen)
+    store.close()
+
+    desktop, laptop = ConversationStore(origin="desktop"), ConversationStore(origin="laptop")
+    to_laptop = _over(TestClient(sync.build_sync_app(laptop, SYNC, "laptop", laptop_jobs)))
+    to_desktop = _over(TestClient(sync.build_sync_app(desktop, SYNC, "desktop", desktop_jobs)))
+    laptop_client = sync.SyncClient(PEER, SYNC, "laptop", laptop, tmp_path / "l.json", http=to_desktop,
+                                    jobs=laptop_jobs)
+    first = laptop_client.sync_once()
+    # In: 503 jobs and one digest send. Out: the laptop's answer, plus a one-time echo of what it just pulled
+    # (job-finder rows carry event times, not a local change mark); the desktop merges the echo as no change.
+    assert first.ok and first.jobs_in == sync.JOBS_PAGE + 3 + 1 and first.jobs_out == sync.JOBS_PAGE + 3 + 1 + 1
+    store = JobStore.open(laptop_jobs.db)
+    assert store.count() == sync.JOBS_PAGE + 3 and store.digest_sent_keys() == {"greenhouse:acme:1"}
+    store.close()
+    store = JobStore.open(desktop_jobs.db)
+    assert store.digest_answers() == {"greenhouse:acme:2": "applied"}  # the laptop's answer reached the desktop
+    store.close()
+    again = laptop_client.sync_once()
+    assert again.ok and again.jobs_in == 0 and again.jobs_out == 0
+    assert sync.SyncState.load(tmp_path / "l.json").jobs_pull["jobs"]  # cursors kept per collection
+    desktop_client = sync.SyncClient(PEER, SYNC, "desktop", desktop, tmp_path / "d.json", http=to_laptop,
+                                     jobs=desktop_jobs)
+    assert desktop_client.sync_once().ok
+
+
+def test_a_peer_without_job_finder_sync_is_skipped(tmp_path: Path) -> None:
+    mine = sync.JobFinderData.at(tmp_path / "jf")
+    old_peer = _over(TestClient(sync.build_sync_app(ConversationStore(), SYNC, "laptop")))  # no job-finder data
+    client = sync.SyncClient(PEER, SYNC, "desktop", ConversationStore(), tmp_path / "s.json", http=old_peer, jobs=mine)
+    result = client.sync_once()
+    assert result.ok and result.jobs_in == 0
+
+
 def _env(tmp_path: Path, text: str) -> Path:
     env = tmp_path / ".env"
     env.write_text(f"JARVIS_TOKEN={TOKEN}\n{text}", encoding="utf-8")

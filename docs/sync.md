@@ -1,9 +1,18 @@
 # Local-first sync between the desktop and the laptop
 
-Status: design decided 29.11.2026. Built 1.12.2026: step 1 (ids, origin, tombstones and merge rules for
-conversations) and step 3 (the sync listener, client and 5-minute loop) for conversations, in `conversations.py`
-and `sync.py`. Not yet: the run log and daily markers in step 1, step 2 (job-finder), step 4 (daily claims),
-the live test between the two computers (step 5) and step 6.
+Status: design decided 29.11.2026. Built 1.12.2026:
+- step 1 for conversations (`conversations.py`: ids, origin, tombstones, merge rules);
+- step 2 (`jobfinder/sync.py` and `JobStore.sync_export` / `sync_import` in job-finder; Jarvis carries the records
+  at `/sync/v1/jobs/{collection}`, page by page, a cursor per collection);
+- step 3 (`sync.py`: the listener, the client, the 5-minute loop);
+- step 4 (`daily.py`: markers that sync at `/sync/v1/daily`, claims at `/sync/v1/claim`, the Brain's
+  `/api/daily/claim` and `/api/daily/done`, the `jarvis-daily` command that job-finder's `daily.cmd` calls, and
+  the daily brief going through a claim).
+- the run log (`runlog.py`): each line has an `id` and `origin`; each computer sends only its own lines
+  (`/sync/v1/runs`, cursor = how many of its own lines were sent), so nothing is ever sent back; lines from
+  before ids stay local.
+Not yet: the full live test between the two computers (step 5) and step 6. A record pulled from the other computer is sent back once (job-finder rows carry event times, not a
+local change mark); the other side merges it as no change, so the cost is one extra copy on the first sync.
 
 ## The decision
 

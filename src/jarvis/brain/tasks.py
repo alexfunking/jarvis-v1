@@ -47,6 +47,7 @@ from jarvis.brain.skills import INSTRUCTIONS as SKILL_INSTRUCTIONS
 from jarvis.brain.skills import SKILLS_DIR
 from jarvis.brain.skills import build_plugin as build_skills_plugin
 from jarvis.brain.conversations import ConversationStore, Turn
+from jarvis.brain.runlog import RunLog
 from jarvis.brain.team import INSTRUCTIONS as TEAM_INSTRUCTIONS
 from jarvis.brain.team import deny_builtin_agents, team_summary
 
@@ -491,6 +492,7 @@ class TaskQueue:
         self._gemini = gemini
         self.conversations = conversations
         self._log_path = log_path
+        self.run_log = RunLog(log_path, conversations.origin)
         self._clock = clock
         self._tasks: OrderedDict[str, Task] = OrderedDict()
         self._lock = threading.Lock()
@@ -604,11 +606,5 @@ class TaskQueue:
         })
 
     def write_log(self, entry: dict[str, object]) -> None:
-        if self._log_path is None:
-            return
-        try:
-            self._log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._log_path.open("a", encoding="utf-8") as log:
-                log.write(json.dumps(entry) + "\n")
-        except OSError:
-            pass
+        """One line in the run log, with an id and this computer's origin (runlog.py)."""
+        self.run_log.append(entry)
