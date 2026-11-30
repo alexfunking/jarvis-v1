@@ -48,6 +48,7 @@ class AnswerRequest(BaseModel):
 
 
 REVIEW_EVERY_SECONDS = 5 * 60
+EXTRA_HOST_RETRY_SECONDS = 30
 BRIEF_CHECK_SECONDS = 60
 
 
@@ -323,6 +324,19 @@ def _brief_forever(daily: brief.DailyBrief, at: tuple[int, int], lock: threading
             lock.release()
 
 
+def _serve_forever(app: FastAPI, host: str, port: int) -> None:
+    """One more listener for the same app. At logon the Tailscale address may not exist yet, so a failed
+    bind is tried again every EXTRA_HOST_RETRY_SECONDS while the main listener already serves."""
+    import uvicorn
+
+    while True:
+        try:
+            uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning")).run()
+        except (OSError, SystemExit) as exc:  # uvicorn exits when it cannot bind
+            print(f"listener on {host}:{port} stopped ({exc!r}); retrying", file=sys.stderr)
+        time.sleep(EXTRA_HOST_RETRY_SECONDS)
+
+
 def _review_forever(queue: tasks.TaskQueue) -> None:
     while True:
         time.sleep(REVIEW_EVERY_SECONDS)
@@ -358,7 +372,10 @@ def main() -> int:
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),
                                                        app.state.brief_lock), daemon=True).start()
-    print(f"Jarvis Brain ({settings.role}) on http://{settings.host}:{settings.port}/")
+    for extra in settings.extra_hosts:
+        threading.Thread(target=_serve_forever, args=(app, extra, settings.port), daemon=True).start()
+    hosts = ", ".join(f"http://{h}:{settings.port}/" for h in (settings.host, *settings.extra_hosts))
+    print(f"Jarvis Brain ({settings.role}) on {hosts}")
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
     return 0
 

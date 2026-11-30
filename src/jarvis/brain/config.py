@@ -41,6 +41,9 @@ class Settings:
     role: str = "desktop"  # "desktop" (the main Brain) or "backup" (the laptop, used while the desktop is off)
     primary_url: str = ""  # on the backup: the desktop Brain the page tries first
     cors_origins: tuple[str, ...] = ()  # on the desktop: pages allowed to call it from another origin
+    # More addresses to listen on, like the desktop's Tailscale IP so the laptop reaches it while the HUD
+    # itself stays on JARVIS_HOST (127.0.0.1). Until local-first sync is built (docs/sync.md).
+    extra_hosts: tuple[str, ...] = ()
     local_model: str = ""  # the Ollama model for light requests; empty turns the local model off
     data_dir: Path = Path("data")  # chats and the run log
     # The daily brief. Mail: an IMAP account with an app password, read only. Calendars: secret iCal addresses.
@@ -100,6 +103,8 @@ class Settings:
             vault_dir=vault_dir,
             role=role,
             primary_url=primary_url if role == "backup" else "",
+            extra_hosts=tuple(h.strip() for h in get("JARVIS_EXTRA_HOSTS").split(",")
+                              if h.strip() and h.strip() != host),
             cors_origins=tuple(o.strip().rstrip("/") for o in origins.split(",") if o.strip()) if role == "desktop"
             else (),
             local_model="" if role == "backup" or local_model.lower() == "off" else local_model,

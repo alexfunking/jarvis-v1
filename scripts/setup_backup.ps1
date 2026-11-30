@@ -30,14 +30,20 @@ $remote = ssh $Desktop "type $DesktopEnv"
 if ($LASTEXITCODE -ne 0) { throw "Could not read $DesktopEnv on $Desktop over SSH." }
 $values = @{}
 foreach ($line in $remote) {
-    if ($line -match '^\s*(JARVIS_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|JARVIS_HOST|JARVIS_PORT)\s*=\s*(.*?)\s*$') {
+    if ($line -match '^\s*(JARVIS_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|JARVIS_HOST|JARVIS_EXTRA_HOSTS|JARVIS_PORT)\s*=\s*(.*?)\s*$') {
         $values[$Matches[1]] = $Matches[2].Trim('"', "'")
     }
 }
 if (-not $values['JARVIS_TOKEN']) { throw "No JARVIS_TOKEN in the desktop's .env." }
 if (-not $PrimaryUrl) {
+    # The desktop's own HUD address (127.0.0.1) means nothing from here: take the first address the laptop can reach.
     $desktopPort = if ($values['JARVIS_PORT']) { $values['JARVIS_PORT'] } else { '8700' }
-    $PrimaryUrl = "http://$($values['JARVIS_HOST']):$desktopPort"
+    $candidates = @($values['JARVIS_HOST']) + @(($values['JARVIS_EXTRA_HOSTS'] -split ',') | ForEach-Object { $_.Trim() })
+    $reachable = $candidates | Where-Object { $_ -and $_ -notmatch '^(127\.|localhost$|0\.0\.0\.0$|::1$)' } | Select-Object -First 1
+    if (-not $reachable) {
+        throw "The desktop's Brain listens only on this-computer addresses. Pass -PrimaryUrl http://<desktop Tailscale IP>:$desktopPort, or set JARVIS_EXTRA_HOSTS on the desktop."
+    }
+    $PrimaryUrl = "http://${reachable}:$desktopPort"
 }
 
 $lines = @(

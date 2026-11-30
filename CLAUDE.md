@@ -38,7 +38,7 @@ The Jarvis assistant. Plan and phases: Obsidian vault `02_Projects/Jarvis/Jarvis
 - Next: run `scripts/setup_backup.ps1` on the Zenbook and test with the desktop really off.
 
 ## Hard rules
-- Listen on the Tailscale address only; every `/api` route needs the bearer token. Never add an unauthenticated data route.
+- Listen only on `JARVIS_HOST` (127.0.0.1) and `JARVIS_EXTRA_HOSTS` (the Tailscale address, until local-first sync in docs/sync.md replaces it); never 0.0.0.0. Every `/api` route needs the bearer token. Never add an unauthenticated data route.
 - Never commit `.env` or personal data. The token is never printed to logs or chat.
 - Applications are never submitted without explicit human approval.
 

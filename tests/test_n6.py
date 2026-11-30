@@ -209,3 +209,10 @@ def test_a_chat_title_leaves_out_the_model_prefix() -> None:
     task = run(tasks.TaskQueue(FakeAgent(), store), "/opus prove it")
     conversation = store.get(task.conversation_id)
     assert conversation is not None and conversation.title == "prove it"
+
+
+def test_extra_hosts_add_listeners_beside_the_hud(tmp_path: Path) -> None:
+    settings = Settings.load(_env(tmp_path, "JARVIS_HOST=127.0.0.1\nJARVIS_EXTRA_HOSTS=100.1.2.3, 127.0.0.1,\n"),
+                             environ={})
+    assert settings.host == "127.0.0.1" and settings.extra_hosts == ("100.1.2.3",)
+    assert Settings.load(_env(tmp_path, ""), environ={}).extra_hosts == ()
