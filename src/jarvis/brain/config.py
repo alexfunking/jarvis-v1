@@ -55,6 +55,9 @@ class Settings:
     # Telegram, for the brief; taken from job-finder's .env when not set here.
     telegram_token: str = ""
     telegram_chat_id: str = ""
+    # Changes: on the desktop Jarvis may edit files and run commands, each one only after the user approves it
+    # in the interface (approvals.py). JARVIS_CHANGES=0 turns it off; the backup never changes anything.
+    changes: bool = False
 
     @property
     def backup(self) -> bool:
@@ -116,6 +119,7 @@ class Settings:
             brief_time=brief_time,
             telegram_token=get("TELEGRAM_BOT_TOKEN") or jobfinder_env.get("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=get("TELEGRAM_CHAT_ID") or jobfinder_env.get("TELEGRAM_CHAT_ID", ""),
+            changes=role == "desktop" and (get("JARVIS_CHANGES") or "1").lower() not in ("0", "off", "false", "no"),
         )
 
 

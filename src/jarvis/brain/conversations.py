@@ -32,6 +32,7 @@ class Turn:
     model: str = ""
     seconds: float | None = None
     ok: bool = True
+    team: str = ""  # the subagents that worked on this answer, e.g. "scout×2, expert"
 
 
 @dataclass(frozen=True, slots=True)

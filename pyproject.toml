@@ -9,6 +9,7 @@ dependencies = [
   "job-finder",
   "icalendar>=6",
   "recurring-ical-events>=3",
+  "mcp>=1.20",
 ]
 
 [project.scripts]

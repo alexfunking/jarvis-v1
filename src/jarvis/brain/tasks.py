@@ -38,7 +38,10 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Final, Protocol
 
+from jarvis.brain.approvals import PROMPT_TOOL
 from jarvis.brain.conversations import ConversationStore, Turn
+from jarvis.brain.team import INSTRUCTIONS as TEAM_INSTRUCTIONS
+from jarvis.brain.team import deny_builtin_agents, team_summary
 
 MODELS: Final = ("haiku", "sonnet", "opus")  # the Claude models
 LOCAL: Final = "local"
@@ -46,6 +49,8 @@ LOCAL_FALLBACK: Final = "haiku"
 DEFAULT_MODEL: Final = "sonnet"
 READ_ONLY_TOOLS: Final = "Read,Grep,Glob"
 MEMORY_TOOLS: Final = "Read,Grep,Glob,Edit,Write"
+CHANGE_TOOLS: Final = "Read,Grep,Glob,Edit,Write,Bash"  # every change outside memory waits for an approval
+CHANGE_TIMEOUT_SECONDS: Final = 20 * 60  # a run with changes may wait for the user several times
 MEMORY_DIR: Final = "02_Projects/Jarvis/Memory"  # inside the vault
 MEMORY_INDEX: Final = "Jarvis Memory.md"
 MAX_MEMORY_CHARS: Final = 12000
@@ -57,6 +62,7 @@ MAX_HISTORY_CHARS: Final = 20000
 REVIEW_MODEL: Final = "sonnet"
 REVIEW_IDLE_SECONDS: Final = 30 * 60
 REVIEW_CONTEXT_TURNS: Final = 2  # already reviewed turns shown before the new ones, for context
+TEAM_LEADERS: Final = ("sonnet", "opus")  # main models that may split a request among subagents
 OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local)\b\s*", re.IGNORECASE)
 
 ROUTER_PROMPT: Final = """\
@@ -80,12 +86,24 @@ def router_prompt(local: bool) -> str:
     return ROUTER_PROMPT.replace("{local}", ROUTER_LOCAL_LINE if local else "")
 
 
-def system_prompt(vault: Path | None, projects: Path, backup: bool = False, chats: Path | None = None) -> str:
+CHANGES_LINE: Final = (
+    "You run on the user's home desktop. You can edit files and run commands when the user asks for a change, "
+    "but every edit outside your memory and every command that changes something waits until the user approves "
+    "it in the Jarvis interface, so make only the changes the request needs, one clear step at a time. Read and "
+    "check before you change. In the code projects work on a new git branch, never on main, and never push or "
+    "delete anything unless the user asked for exactly that. Never send mail, submit forms or applications, or "
+    "move money. If a change is rejected or not answered, do not try another way around it: say what was not "
+    "done and ask how to continue. End the answer with a short list of what you changed."
+)
+
+
+def system_prompt(vault: Path | None, projects: Path, backup: bool = False, chats: Path | None = None,
+                  changes: bool = False) -> str:
     """Jarvis's standing instructions. No quotes, ampersands or percent signs: it goes on a cmd.exe line."""
     parts = [
         "You are Jarvis, the personal assistant of the user, answering a request typed into the Jarvis interface.",
         "You run on the user's laptop as the backup, because the home desktop is off. You cannot run commands "
-        "and you change no file." if backup else
+        "and you change no file." if backup else CHANGES_LINE if changes else
         "You run on the user's home desktop. You cannot run commands, and you change no file outside your memory.",
     ]
     if vault is not None and backup:
@@ -139,6 +157,7 @@ class RunResult:
     input_tokens: int | None = None
     output_tokens: int | None = None
     model: str = ""
+    team: str = ""  # the subagents that worked on it, e.g. "scout×2, expert"
 
 
 def parse_output(stdout: str) -> RunResult:
@@ -153,12 +172,15 @@ def parse_output(stdout: str) -> RunResult:
     raw_usage = data.get("usage")
     usage: dict[str, object] = raw_usage if isinstance(raw_usage, dict) else {}
     cost = data.get("total_cost_usd")
+    stats = data.get("subagent_stats")
+    by_type = stats.get("by_type") if isinstance(stats, dict) else None
     return RunResult(
         answer=str(data.get("result") or "").strip(),
         ok=not data.get("is_error", False),
         cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
         input_tokens=_int(usage.get("input_tokens")),
         output_tokens=_int(usage.get("output_tokens")),
+        team=team_summary(by_type) if isinstance(by_type, dict) else "",
     )
 
 
@@ -247,20 +269,36 @@ class ClaudeCode:
     oauth_token: str = ""
     memory: Path | None = None  # the memory folder; must be workdir / MEMORY_DIR
     memory_writable: bool = True
+    team_file: Path | None = None  # the `--agents` file (team.write_team_file); None runs without subagents
+    # The `--mcp-config` file of the approval tool (approve_mcp.write_config). Set, a request may change files
+    # and run commands, each change only after the user approves it; None keeps Jarvis read-only.
+    approvals_config: Path | None = None
     exe: str | None = field(default_factory=find_claude)
 
     def ask_args(self, session_id: str, resume: bool, model: str) -> list[str]:
-        return self._args(model, ["--resume", session_id] if resume else ["--session-id", session_id])
+        session = ["--resume", session_id] if resume else ["--session-id", session_id]
+        return self._args(model, session, team=self.team_file is not None and model in TEAM_LEADERS,
+                          changes=self.approvals_config is not None)
 
-    def _args(self, model: str, session: list[str]) -> list[str]:
-        args = ["--model", model, "--permission-mode", "dontAsk"]
-        if self.memory is not None and self.memory_writable:
-            args += ["--tools", MEMORY_TOOLS, "--allowedTools", f"Edit({MEMORY_DIR}/**)"]
+    def _args(self, model: str, session: list[str], team: bool = False, changes: bool = False) -> list[str]:
+        writes_memory = self.memory is not None and self.memory_writable
+        if changes and self.approvals_config is not None:
+            # "default": what no rule allows becomes a permission prompt, answered by the approval tool.
+            args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(self.approvals_config),
+                    "--strict-mcp-config", "--permission-prompt-tool", PROMPT_TOOL]
+            tools = CHANGE_TOOLS
         else:
-            args += ["--tools", READ_ONLY_TOOLS]
+            args = ["--model", model, "--permission-mode", "dontAsk"]
+            tools = MEMORY_TOOLS if writes_memory else READ_ONLY_TOOLS
+        args += ["--tools", tools + ",Agent" if team else tools]
+        if writes_memory:
+            args += ["--allowedTools", f"Edit({MEMORY_DIR}/**)"]
+        if team and self.team_file is not None:
+            args += ["--agents", str(self.team_file), "--disallowedTools", ",".join(deny_builtin_agents())]
         args += session
-        if self.instructions:
-            args += ["--append-system-prompt", self.instructions]
+        instructions = " ".join(part for part in (self.instructions, TEAM_INSTRUCTIONS if team else "") if part)
+        if instructions:
+            args += ["--append-system-prompt", instructions]
         for directory in self.extra_dirs:
             args += ["--add-dir", str(directory)]
         return args
@@ -300,7 +338,8 @@ class ClaudeCode:
 
     def ask(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
         stdin = prompt if resume else with_memory(prompt, self.read_memory())
-        return replace(self._run(self.ask_args(session_id, resume, model), stdin, TIMEOUT_SECONDS), model=model)
+        timeout = CHANGE_TIMEOUT_SECONDS if self.approvals_config is not None else TIMEOUT_SECONDS
+        return replace(self._run(self.ask_args(session_id, resume, model), stdin, timeout), model=model)
 
     def review(self, prompt: str) -> RunResult:
         """A one-off run with the memory tools and no saved session."""
@@ -353,6 +392,7 @@ class Task:
     answer: str = ""
     model: str = ""
     seconds: float | None = None
+    team: str = ""
 
     def to_json(self) -> dict[str, object]:
         data = asdict(self)
@@ -433,11 +473,11 @@ class TaskQueue:
             seconds = round(self._clock() - started, 1)
             answer = result.answer or ("Done, with no text in the answer." if result.ok else "Failed with no message.")
             self._set(replace(task, state="done" if result.ok else "failed", answer=answer, model=model,
-                              seconds=seconds))
+                              seconds=seconds, team=result.team))
             self.conversations.add_exchange(
                 conversation.id,
                 Turn("user", task.prompt, task.created),
-                Turn("jarvis", answer, self._clock(), model=model, seconds=seconds, ok=result.ok),
+                Turn("jarvis", answer, self._clock(), model=model, seconds=seconds, ok=result.ok, team=result.team),
                 # A failed first turn may not have created the session, so it is only kept after a success.
                 session_id if result.ok else conversation.session_id,
                 claude_saw_all=claude_saw_all,
@@ -476,7 +516,7 @@ class TaskQueue:
             "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(task.created)),
             "model": model, "ok": result.ok, "seconds": seconds, "cost_usd": result.cost_usd,
             "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
-            "prompt_chars": len(task.prompt),
+            "prompt_chars": len(task.prompt), "team": result.team,
         })
 
     def write_log(self, entry: dict[str, object]) -> None:

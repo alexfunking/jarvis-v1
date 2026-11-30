@@ -29,7 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from jarvis.brain import brief, inbox, status, tasks
+from jarvis.brain import approvals, brief, inbox, status, tasks, team
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.local import OllamaChat
@@ -123,6 +123,7 @@ class ImportedTurn(BaseModel):
     model: str = Field(default="", max_length=20)
     seconds: float | None = None
     ok: bool = True
+    team: str = Field(default="", max_length=200)
 
 
 class ImportedChat(BaseModel):
@@ -135,6 +136,16 @@ class ImportRequest(BaseModel):
     chats: list[ImportedChat] = Field(max_length=50)
 
 
+class ApprovalAsk(BaseModel):
+    """A permission prompt from Claude Code, forwarded by the approval MCP tool."""
+    tool_name: str = Field(max_length=200)
+    input: dict[str, object]
+
+
+class ApprovalAnswer(BaseModel):
+    approve: bool
+
+
 def create_app(
     token: str,
     status_source: StatusSource,
@@ -145,6 +156,8 @@ def create_app(
     primary_url: str = "",
     cors_origins: Sequence[str] = (),
     daily: brief.DailyBrief | None = None,
+    approval_store: approvals.ApprovalStore | None = None,
+    approval_secret: str = "",
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -259,23 +272,61 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such task")
         return task.to_json()
 
+    # Approvals. The approval tool asks with its own secret (made at each start, never the user's token) and
+    # waits; the user answers from the page with the token. Without a store, Jarvis changes nothing.
+    def require_approval_secret(authorization: Annotated[str | None, Header()] = None) -> None:
+        scheme, _, given = (authorization or "").partition(" ")
+        if (not approval_secret or scheme.lower() != "bearer"
+                or not secrets.compare_digest(given.encode(), approval_secret.encode())):
+            raise HTTPException(status_code=401, detail="missing or wrong approval secret")
+
+    def store() -> approvals.ApprovalStore:
+        if approval_store is None:
+            raise HTTPException(status_code=404, detail="changes are off on this Brain")
+        return approval_store
+
+    @app.post("/api/approvals/ask", dependencies=[Depends(require_approval_secret)])
+    def ask_approval(request: ApprovalAsk) -> dict[str, object]:
+        """Blocks (on a worker thread) until the user answers or the approval expires."""
+        return store().ask(request.tool_name, request.input)
+
+    @app.get("/api/approvals", dependencies=[Depends(require_token)])
+    def list_approvals() -> list[dict[str, object]]:
+        return [] if approval_store is None else [a.to_json() for a in approval_store.pending()]
+
+    @app.post("/api/approvals/{approval_id}", dependencies=[Depends(require_token)])
+    def answer_approval(approval_id: str, request: ApprovalAnswer) -> dict[str, object]:
+        decided = store().decide(approval_id, request.approve)
+        if decided is None:
+            raise HTTPException(status_code=404, detail="no such approval")
+        return decided.to_json()
+
     return app
 
 
-def _task_queue(settings: Settings) -> tuple[tasks.TaskQueue, tasks.ClaudeCode]:
-    """Claude Code works from the vault when there is one, with the code projects added beside it."""
+def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.TaskQueue, tasks.ClaudeCode]:
+    """Claude Code works from the vault when there is one, with the code projects added beside it.
+    With an approval secret (the desktop with changes on) it may also change things, each after an approval."""
+    from jarvis.brain.approve_mcp import write_config
+
     projects = ROOT.parent
     vault = settings.vault_dir
     memory = vault / tasks.MEMORY_DIR if vault else None
     data = settings.data_dir
     chats = data / "chats"
+    changes = bool(approval_secret) and settings.changes
+    approvals_config = write_config(
+        data / "mcp.json", f"http://{settings.host}:{settings.port}/api/approvals/ask", approval_secret,
+        sys.executable) if changes else None
     agent = tasks.ClaudeCode(
         workdir=vault or projects,
         extra_dirs=(projects, chats) if vault else (chats,),
-        instructions=tasks.system_prompt(vault, projects, backup=settings.backup, chats=chats),
+        instructions=tasks.system_prompt(vault, projects, backup=settings.backup, chats=chats, changes=changes),
         oauth_token=settings.claude_oauth_token,
         memory=memory,
         memory_writable=not settings.backup,
+        team_file=team.write_team_file(data / "team.json"),
+        approvals_config=approvals_config,
     )
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
@@ -354,7 +405,8 @@ def main() -> int:
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2
-    queue, agent = _task_queue(settings)
+    approval_secret = secrets.token_urlsafe(32) if settings.changes else ""
+    queue, agent = _task_queue(settings, approval_secret)
     if not settings.backup and settings.vault_dir is not None:
         threading.Thread(target=_review_forever, args=(queue,), daemon=True).start()
     daily = _daily_brief(settings, queue, agent)
@@ -368,6 +420,8 @@ def main() -> int:
         primary_url=settings.primary_url,
         cors_origins=settings.cors_origins,
         daily=daily,
+        approval_store=approvals.ApprovalStore() if approval_secret else None,
+        approval_secret=approval_secret,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),

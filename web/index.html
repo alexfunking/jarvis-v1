@@ -119,16 +119,35 @@
                 font-family: var(--mono); font-size: 15px; padding: 0 12px; outline: none; }
 
   /* Center stack: the orb shows through; only the log sits low in it */
-  .center { display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
-  .log { max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+  .center { display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none;
+            min-height: 0; padding-top: 0; transition: padding-top 1.6s cubic-bezier(0.65, 0, 0.35, 1); }
+  .log { max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
          pointer-events: auto; margin: 0 6%; padding: 10px 14px;
          background: linear-gradient(180deg, rgba(5, 3, 2, 0), rgba(5, 3, 2, 0.82) 35%);
-         mask-image: linear-gradient(transparent, #000 25%); }
+         mask-image: linear-gradient(transparent, #000 25%);
+         transition: max-height 1.6s cubic-bezier(0.65, 0, 0.35, 1); }
+  /* Talking: the orb rises and shrinks (drawn in the canvas), and the chat takes the middle under it. */
+  .hud.chatting .center { padding-top: var(--orb-space, 0px); }
+  .hud.chatting .log { max-height: 100%; margin: 0 2%;
+                       background: linear-gradient(180deg, rgba(5, 3, 2, 0.35), rgba(5, 3, 2, 0.82) 12%);
+                       mask-image: linear-gradient(transparent, #000 40px); }
   .msg { font-size: 17px; line-height: 1.35; unicode-bidi: plaintext; }
   .msg.me { color: var(--muted); }
   .msg.me::before { content: "› "; color: var(--amber-dim); }
   .msg.ai { color: var(--amber-hot); text-shadow: 0 0 10px rgba(255, 173, 59, 0.35); white-space: pre-wrap; }
   .msg.warn { color: var(--warn); text-shadow: none; }
+  /* A change Jarvis wants to make: nothing happens until the user approves it here. */
+  .approval { border: 1px solid var(--amber); border-left-width: 3px; background: rgba(40, 20, 4, 0.85);
+              padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .approval .t { font-family: var(--mono); font-size: 13px; color: var(--amber-hot); letter-spacing: 0.08em;
+                 unicode-bidi: plaintext; }
+  .approval pre { margin: 0; max-height: 220px; overflow: auto; font-family: var(--mono); font-size: 13px;
+                  color: var(--text); white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext;
+                  background: rgba(5, 3, 2, 0.6); border: 1px solid rgba(255, 173, 59, 0.2); padding: 8px; }
+  .approval .actions { margin-top: 0; }
+  .approval .result { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); }
+  .approval.done { border-color: var(--line); opacity: 0.7; }
+  .approval.done .actions { display: none; }
 
   /* Command bar */
   .command {
@@ -304,14 +323,32 @@
     el.classList.toggle("thinking", next !== "idle");
   };
 
+  // Talking moves the orb from the middle to a small one at the top of the center column.
+  const hud = document.getElementById("hud");
+  const center = document.querySelector(".center");
+  const LIFT_SECONDS = 1.6;
+  let lift = 0, liftTarget = 0;
+  let restY = 0, restR = 0, chatY = 0, chatR = 0;
+  window.jarvisChat = (on) => {
+    liftTarget = on ? 1 : 0;
+    hud.classList.toggle("chatting", on);
+    if (reduceMotion) lift = liftTarget;
+  };
+
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
     W = rect.width; H = rect.height;
     canvas.width = W * DPR; canvas.height = H * DPR;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    CX = W / 2; CY = W < 860 ? 70 + (H - 70) * 0.42 : H * 0.43;
-    R = Math.min(W * (W < 860 ? 0.34 : 0.21), H * 0.29);
+    CX = W / 2;
+    restY = W < 860 ? 70 + (H - 70) * 0.42 : H * 0.43;
+    restR = Math.min(W * (W < 860 ? 0.34 : 0.21), H * 0.29);
+    // The small orb sits at the top of the center column; the ring reaches about 1.3 R out.
+    const top = center.getBoundingClientRect().top - rect.top;
+    chatR = Math.max(26, Math.min(restR * 0.38, H * 0.09));
+    chatY = top + chatR * 1.35;
+    hud.style.setProperty("--orb-space", Math.round(chatR * 2.7 + 6) + "px");
   }
   window.addEventListener("resize", resize);
   resize();
@@ -321,6 +358,11 @@
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.05);
     last = now;
+    // Linear progress over LIFT_SECONDS, eased below; the CSS transitions use the same duration.
+    lift = liftTarget > lift ? Math.min(liftTarget, lift + dt / LIFT_SECONDS) : Math.max(liftTarget, lift - dt / LIFT_SECONDS);
+    const e = lift * lift * (3 - 2 * lift);  // smoothstep
+    CY = restY + (chatY - restY) * e;
+    R = restR + (chatR - restR) * e;
     energy += (energyTarget - energy) * Math.min(dt * 3, 1);
     rotY += dt * (0.12 + energy * 0.5) * (reduceMotion ? 0 : 1);
     const t = now / 1000;
@@ -586,7 +628,10 @@
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
   }
-  const metaOf = (model, seconds) => [model, seconds !== null && seconds !== undefined ? seconds + "s" : ""].filter(Boolean).join(" · ");
+  // The log grows while the orb rises; keep the newest message in view.
+  log.addEventListener("transitionend", () => { log.scrollTop = log.scrollHeight; });
+  const metaOf = (model, seconds, team) => [model, seconds !== null && seconds !== undefined ? seconds + "s" : "",
+    team ? "team: " + team : ""].filter(Boolean).join(" · ");
 
   async function loadChats() {
     const chats = await api("/api/conversations");
@@ -606,12 +651,13 @@
     rememberChat(id);
     chatSelect.value = id;
     log.replaceChildren();
+    window.jarvisChat(Boolean(id));
     if (!id) return;
     try {
       const chat = await api("/api/conversations/" + id);
       for (const m of chat.messages) {
         if (m.role === "user") say("me", m.text);
-        else say(m.ok ? "ai" : "ai warn", m.text, metaOf(m.model, m.seconds));
+        else say(m.ok ? "ai" : "ai warn", m.text, metaOf(m.model, m.seconds, m.team));
       }
     } catch (err) {
       if (err.message !== "unauthorized") say("ai warn", `I couldn't load that chat (${err.message}).`);
@@ -621,6 +667,46 @@
   let pending = 0;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+  // Approvals: a change Jarvis wants to make waits on the Brain until it is answered here.
+  const approvalCards = new Map();  // approval id -> card
+  function closeApproval(card, text) {
+    card.classList.add("done");
+    card.querySelector(".result").textContent = text;
+  }
+  function showApproval(a) {
+    const card = el("div", "approval");
+    card.append(el("div", "t", "APPROVAL NEEDED · " + a.summary), el("pre", "", a.detail));
+    const actions = el("div", "actions");
+    for (const [label, approve] of [["APPROVE", true], ["REJECT", false]]) {
+      const b = el("button", "btn", label);
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        actions.querySelectorAll("button").forEach(x => { x.disabled = true; });
+        try {
+          const done = await api("/api/approvals/" + a.id, { approve });
+          closeApproval(card, done.state === "approved" ? "Approved." : done.state === "rejected" ? "Rejected." : "Expired: not done.");
+        } catch (err) {
+          actions.querySelectorAll("button").forEach(x => { x.disabled = false; });
+          card.querySelector(".result").textContent = `Couldn't send that (${err.message}).`;
+        }
+      });
+      actions.appendChild(b);
+    }
+    card.append(actions, el("div", "result", ""));
+    approvalCards.set(a.id, card);
+    log.appendChild(card);
+    log.scrollTop = log.scrollHeight;
+  }
+  async function pollApprovals() {
+    let list;
+    try { list = await api("/api/approvals"); } catch { return; }
+    const open = new Set(list.map(a => a.id));
+    for (const a of list) if (!approvalCards.has(a.id)) showApproval(a);
+    for (const [id, card] of approvalCards) {
+      if (!open.has(id) && !card.classList.contains("done")) closeApproval(card, "No longer waiting (answered or expired).");
+    }
+  }
+
   async function ask(text) {
     pending++;
     window.jarvisState("thinking");
@@ -629,14 +715,16 @@
     try {
       let task = await api("/api/tasks", { prompt: text, conversation_id: chatAtStart || null });
       if (!chatAtStart) { rememberChat(task.conversation_id); loadChats().catch(() => {}); }
-      const deadline = Date.now() + 11 * 60 * 1000;
+      const deadline = Date.now() + 21 * 60 * 1000;  // a run with changes may wait for approvals
       while ((task.state === "queued" || task.state === "running") && Date.now() < deadline) {
         await sleep(1500);
         task = await api("/api/tasks/" + task.id);
+        await pollApprovals();
       }
+      await pollApprovals();
       failed = task.state !== "done";
-      reply = task.state === "queued" || task.state === "running" ? "Still working after 11 minutes; I stopped waiting." : task.answer;
-      meta = metaOf(task.model, task.seconds);
+      reply = task.state === "queued" || task.state === "running" ? "Still working after 21 minutes; I stopped waiting." : task.answer;
+      meta = metaOf(task.model, task.seconds, task.team);
       if (currentChat !== task.conversation_id) reply = null;  // the user moved to another chat meanwhile
     } catch (err) {
       failed = true;
@@ -653,6 +741,7 @@
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
+    window.jarvisChat(true);
     say("me", text);
     ask(text);
   });
@@ -663,6 +752,7 @@
     button.disabled = true;
     pending++;
     window.jarvisState("thinking");
+    window.jarvisChat(true);
     say("ai", "Writing today's brief from your mail and calendar…");
     try {
       const result = await api("/api/brief", {});
@@ -723,6 +813,7 @@
                      : "The desktop is off, so the backup on this laptop answers: Claude only, no inbox, and memory is saved when the desktop is back.");
       rememberChat("");
       log.replaceChildren();
+      window.jarvisChat(false);
       refresh(); loadChats().catch(() => {});
     }
   }

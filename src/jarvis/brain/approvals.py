@@ -1,0 +1,155 @@
+"""Approvals: every change Jarvis wants to make waits for the user to approve it in the interface.
+
+On the desktop, Ask Jarvis runs `claude -p` with the tools that change things (Edit, Write, Bash) and
+`--permission-prompt-tool mcp__jarvis__approve`. Claude Code allows reads and read-only commands on its
+own and writes to the memory folder through an allow rule; anything else is a permission prompt, which it
+sends to that MCP tool (`approve_mcp.py`, started by Claude Code from `data/mcp.json`). The tool posts the
+request to the Brain (`POST /api/approvals/ask`, with a secret made at each start, not the user's token),
+and the Brain holds it here until the user answers in the HUD or it expires.
+
+A rejection or an expiry is a deny, and Claude Code then does not make the change. Nothing here ever
+approves on its own.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, replace
+from typing import Final
+
+SERVER_NAME: Final = "jarvis"  # the MCP server in data/mcp.json
+TOOL_NAME: Final = "approve"
+PROMPT_TOOL: Final = f"mcp__{SERVER_NAME}__{TOOL_NAME}"  # what --permission-prompt-tool names
+APPROVAL_TIMEOUT_SECONDS: Final = 5 * 60
+MAX_DETAIL_CHARS: Final = 4000
+KEEP: Final = 30
+
+PENDING: Final = "pending"
+APPROVED: Final = "approved"
+REJECTED: Final = "rejected"
+EXPIRED: Final = "expired"
+
+
+@dataclass(frozen=True, slots=True)
+class Approval:
+    id: str
+    tool: str
+    summary: str  # one line: "Write C:\Vault\note.md", "Run a command"
+    detail: str  # what will change: the command, the new text, or the replaced and new text
+    created: float
+    expires: float
+    state: str = PENDING
+
+    def to_json(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def _clip(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def describe(tool: str, tool_input: Mapping[str, object]) -> tuple[str, str]:
+    """A summary line and the detail the user approves, from a Claude Code tool call."""
+    path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+    if tool == "Bash" or tool == "PowerShell":
+        command = str(tool_input.get("command", ""))
+        why = str(tool_input.get("description", "")).strip()
+        return (f"Run a command: {why}" if why else "Run a command"), _clip(command)
+    if tool == "Write":
+        return f"Write {path}", _clip(str(tool_input.get("content", "")))
+    if tool == "Edit":
+        old = str(tool_input.get("old_string", ""))
+        new = str(tool_input.get("new_string", ""))
+        every = " (every occurrence)" if tool_input.get("replace_all") else ""
+        half = MAX_DETAIL_CHARS // 2
+        return f"Edit {path}{every}", f"Replace:\n{_clip(old, half)}\n\nWith:\n{_clip(new, half)}"
+    if tool == "NotebookEdit":
+        return f"Edit notebook {path}", _clip(str(tool_input.get("new_source", "")))
+    return f"Use {tool}", _clip(json.dumps(dict(tool_input), ensure_ascii=False, indent=2))
+
+
+def allow(tool_input: Mapping[str, object]) -> dict[str, object]:
+    """The permission prompt answer that lets Claude Code go ahead, unchanged."""
+    return {"behavior": "allow", "updatedInput": dict(tool_input)}
+
+
+def deny(message: str) -> dict[str, object]:
+    return {"behavior": "deny", "message": message}
+
+
+class ApprovalStore:
+    """Pending and recent approvals. `ask` blocks its caller (a worker thread) until the user answers."""
+
+    def __init__(self, clock: Callable[[], float] = time.time,
+                 timeout: float = APPROVAL_TIMEOUT_SECONDS) -> None:
+        self._clock = clock
+        self._timeout = timeout
+        self._items: OrderedDict[str, Approval] = OrderedDict()
+        self._changed = threading.Condition()
+
+    def open(self, tool: str, tool_input: Mapping[str, object]) -> Approval:
+        summary, detail = describe(tool, tool_input)
+        now = self._clock()
+        approval = Approval(uuid.uuid4().hex[:12], tool, summary, detail, now, now + self._timeout)
+        with self._changed:
+            self._items[approval.id] = approval
+            while len(self._items) > KEEP:
+                self._items.popitem(last=False)
+            self._changed.notify_all()
+        return approval
+
+    def get(self, approval_id: str) -> Approval | None:
+        with self._changed:
+            return self._expire(approval_id)
+
+    def pending(self) -> list[Approval]:
+        with self._changed:
+            items = [self._expire(key) for key in list(self._items)]
+        return [item for item in items if item is not None and item.state == PENDING]
+
+    def decide(self, approval_id: str, approve: bool) -> Approval | None:
+        """The user's answer; None for an unknown id. An answered or expired approval stays as it was."""
+        with self._changed:
+            current = self._expire(approval_id)
+            if current is None or current.state != PENDING:
+                return current
+            decided = replace(current, state=APPROVED if approve else REJECTED)
+            self._items[approval_id] = decided
+            self._changed.notify_all()
+            return decided
+
+    def wait(self, approval_id: str, poll: float = 1.0) -> str:
+        """Block until the approval is answered or expires; returns its final state."""
+        with self._changed:
+            while True:
+                current = self._expire(approval_id)
+                if current is None:
+                    return EXPIRED
+                if current.state != PENDING:
+                    return current.state
+                self._changed.wait(timeout=min(poll, max(0.01, current.expires - self._clock())))
+
+    def ask(self, tool: str, tool_input: Mapping[str, object]) -> dict[str, object]:
+        """Open an approval, wait for the user, and answer the permission prompt."""
+        approval = self.open(tool, tool_input)
+        state = self.wait(approval.id)
+        if state == APPROVED:
+            return allow(tool_input)
+        if state == REJECTED:
+            return deny("The user rejected this change in the Jarvis interface. Do not try it another way; "
+                        "say what you could not do and ask how to continue.")
+        return deny("The user did not answer in time, so this change was not made. Say so in your answer.")
+
+    def _expire(self, approval_id: str) -> Approval | None:
+        """The approval, marked expired when its time is up. Call with the lock held."""
+        current = self._items.get(approval_id)
+        if current is not None and current.state == PENDING and self._clock() >= current.expires:
+            current = replace(current, state=EXPIRED)
+            self._items[approval_id] = current
+            self._changed.notify_all()
+        return current
