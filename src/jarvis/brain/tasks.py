@@ -39,6 +39,13 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from jarvis.brain.approvals import PROMPT_TOOL
+from jarvis.brain.artifacts import allow_rule as artifact_rule
+from jarvis.brain.artifacts import changed as artifacts_changed
+from jarvis.brain.artifacts import instructions as artifact_instructions
+from jarvis.brain.artifacts import snapshot as artifacts_snapshot
+from jarvis.brain.skills import INSTRUCTIONS as SKILL_INSTRUCTIONS
+from jarvis.brain.skills import SKILLS_DIR
+from jarvis.brain.skills import build_plugin as build_skills_plugin
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.team import INSTRUCTIONS as TEAM_INSTRUCTIONS
 from jarvis.brain.team import deny_builtin_agents, team_summary
@@ -273,15 +280,25 @@ class ClaudeCode:
     # The `--mcp-config` file of the approval tool (approve_mcp.write_config). Set, a request may change files
     # and run commands, each change only after the user approves it; None keeps Jarvis read-only.
     approvals_config: Path | None = None
+    # The vault's skills folder (skills.py), which Jarvis writes freely when memory is writable, and the plugin
+    # folder it is copied to before each request, passed with --plugin-dir and the Skill tool.
+    skills_dir: Path | None = None
+    skills_plugin: Path | None = None
+    # Where Jarvis keeps his artifacts (artifacts.py); written freely, only where memory is writable.
+    artifacts_dir: Path | None = None
     exe: str | None = field(default_factory=find_claude)
 
     def ask_args(self, session_id: str, resume: bool, model: str) -> list[str]:
         session = ["--resume", session_id] if resume else ["--session-id", session_id]
         return self._args(model, session, team=self.team_file is not None and model in TEAM_LEADERS,
-                          changes=self.approvals_config is not None)
+                          changes=self.approvals_config is not None, workshop=True)
 
-    def _args(self, model: str, session: list[str], team: bool = False, changes: bool = False) -> list[str]:
+    def _args(self, model: str, session: list[str], team: bool = False, changes: bool = False,
+              workshop: bool = False) -> list[str]:
+        """`workshop`: the skills and artifacts of a chat request (the memory review gets neither)."""
         writes_memory = self.memory is not None and self.memory_writable
+        skills = self.skills_plugin if workshop and self.skills_dir is not None else None
+        artifacts = self.artifacts_dir if workshop and writes_memory else None
         if changes and self.approvals_config is not None:
             # "default": what no rule allows becomes a permission prompt, answered by the approval tool.
             args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(self.approvals_config),
@@ -289,17 +306,27 @@ class ClaudeCode:
             tools = CHANGE_TOOLS
         else:
             args = ["--model", model, "--permission-mode", "dontAsk"]
-            tools = MEMORY_TOOLS if writes_memory else READ_ONLY_TOOLS
-        args += ["--tools", tools + ",Agent" if team else tools]
-        if writes_memory:
-            args += ["--allowedTools", f"Edit({MEMORY_DIR}/**)"]
+            tools = MEMORY_TOOLS if writes_memory or artifacts else READ_ONLY_TOOLS
+        extra_tools = [name for name, on in (("Agent", team), ("Skill", skills is not None)) if on]
+        args += ["--tools", ",".join([tools, *extra_tools])]
+        allowed = [f"Edit({MEMORY_DIR}/**)"] if writes_memory else []
+        if skills is not None and writes_memory:
+            allowed.append(f"Edit({SKILLS_DIR}/**)")
+        if artifacts is not None:
+            allowed.append(artifact_rule(artifacts))
+        if allowed:
+            args += ["--allowedTools", *allowed]
         if team and self.team_file is not None:
             args += ["--agents", str(self.team_file), "--disallowedTools", ",".join(deny_builtin_agents())]
+        if skills is not None:
+            args += ["--plugin-dir", str(skills)]
         args += session
-        instructions = " ".join(part for part in (self.instructions, TEAM_INSTRUCTIONS if team else "") if part)
+        parts = (self.instructions, TEAM_INSTRUCTIONS if team else "", SKILL_INSTRUCTIONS if skills else "",
+                 artifact_instructions(artifacts) if artifacts else "")
+        instructions = " ".join(part for part in parts if part)
         if instructions:
             args += ["--append-system-prompt", instructions]
-        for directory in self.extra_dirs:
+        for directory in (*self.extra_dirs, *([artifacts] if artifacts else [])):
             args += ["--add-dir", str(directory)]
         return args
 
@@ -338,6 +365,11 @@ class ClaudeCode:
 
     def ask(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
         stdin = prompt if resume else with_memory(prompt, self.read_memory())
+        if self.skills_dir is not None and self.skills_plugin is not None:
+            try:  # the skills as they are now, including any Jarvis made in the last request
+                build_skills_plugin(self.skills_dir, self.skills_plugin)
+            except OSError:
+                pass  # the previous copy still loads
         timeout = CHANGE_TIMEOUT_SECONDS if self.approvals_config is not None else TIMEOUT_SECONDS
         return replace(self._run(self.ask_args(session_id, resume, model), stdin, timeout), model=model)
 
@@ -393,6 +425,7 @@ class Task:
     model: str = ""
     seconds: float | None = None
     team: str = ""
+    artifacts: tuple[str, ...] = ()  # the artifacts this request created or changed
 
     def to_json(self) -> dict[str, object]:
         data = asdict(self)
@@ -410,8 +443,10 @@ class TaskQueue:
         log_path: Path | None = None,
         clock: Callable[[], float] = time.time,
         local: LocalModel | None = None,
+        artifacts_dir: Path | None = None,
     ) -> None:
         self._agent = agent
+        self._artifacts_dir = artifacts_dir
         self._local = local
         self.conversations = conversations
         self._log_path = log_path
@@ -454,6 +489,7 @@ class TaskQueue:
                 return
             task = self._set(replace(task, state="running"))
             started = self._clock()
+            before = artifacts_snapshot(self._artifacts_dir)
             model, prompt = split_override(task.prompt)
             prompt = prompt or task.prompt
             local = self._local is not None and self._local.available()
@@ -471,13 +507,15 @@ class TaskQueue:
                                          model)
                 claude_saw_all = result.ok
             seconds = round(self._clock() - started, 1)
+            made = artifacts_changed(before, artifacts_snapshot(self._artifacts_dir))
             answer = result.answer or ("Done, with no text in the answer." if result.ok else "Failed with no message.")
             self._set(replace(task, state="done" if result.ok else "failed", answer=answer, model=model,
-                              seconds=seconds, team=result.team))
+                              seconds=seconds, team=result.team, artifacts=made))
             self.conversations.add_exchange(
                 conversation.id,
                 Turn("user", task.prompt, task.created),
-                Turn("jarvis", answer, self._clock(), model=model, seconds=seconds, ok=result.ok, team=result.team),
+                Turn("jarvis", answer, self._clock(), model=model, seconds=seconds, ok=result.ok, team=result.team,
+                     artifacts=made),
                 # A failed first turn may not have created the session, so it is only kept after a success.
                 session_id if result.ok else conversation.session_id,
                 claude_saw_all=claude_saw_all,

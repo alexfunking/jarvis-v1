@@ -107,6 +107,22 @@
   .phase-active .v { color: var(--bg); background: var(--amber); padding: 0 6px; }
   .phase-done .k, .phase-done .v { color: var(--amber-dim); }
 
+  /* Artifacts */
+  .artifact { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+              border-bottom: 1px dashed rgba(255, 173, 59, 0.16); padding: 5px 0; }
+  .artifact .k { font-size: 15px; color: var(--amber-hot); unicode-bidi: plaintext; overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+  .artifact .s { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .msg .made { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .viewer { position: fixed; inset: 0; z-index: 9; display: none; place-items: center; background: rgba(5, 3, 2, 0.8); }
+  .viewer.open { display: grid; }
+  .viewer-box { width: min(1200px, 94vw); height: 88vh; display: flex; flex-direction: column;
+                border: 1px solid var(--amber); background: #0c0703; }
+  .viewer-box header { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+                       padding: 8px 12px; border-bottom: 1px solid var(--line); font-family: var(--mono);
+                       color: var(--amber-hot); unicode-bidi: plaintext; }
+  .viewer-box iframe { flex: 1; border: 0; width: 100%; background: #fff; }
+
   /* Token prompt */
   .gate { position: fixed; inset: 0; z-index: 10; display: none; place-items: center;
           background: rgba(5, 3, 2, 0.86); }
@@ -230,6 +246,8 @@
     <div id="checks"><div class="row"><span class="k">Connecting…</span></div></div>
     <h2 style="margin-top:8px">JOB FINDER</h2>
     <div id="jobfinder"></div>
+    <h2 style="margin-top:8px">ARTIFACTS <span class="tag" id="artifact-count"></span></h2>
+    <div id="artifacts"></div>
   </section>
 
   <section class="center">
@@ -254,6 +272,14 @@
     <input id="input" placeholder="Ask Jarvis…  (/opus, /sonnet, /haiku or /local to choose the model)" aria-label="Ask Jarvis" dir="auto">
     <button class="btn send" type="submit">SEND</button>
   </form>
+</div>
+
+<!-- An artifact, in a frame with scripts but no same-origin access: it cannot read the token or the page. -->
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title">
+  <div class="viewer-box">
+    <header><span id="viewer-title"></span><button class="btn" type="button" id="viewer-close">CLOSE</button></header>
+    <iframe id="viewer-frame" sandbox="allow-scripts allow-modals" referrerpolicy="no-referrer" title="Artifact"></iframe>
+  </div>
 </div>
 
 <div class="gate" id="gate">
@@ -588,7 +614,7 @@
   async function refresh() {
     try {
       const [s, items] = await Promise.all([api("/api/status"), api("/api/inbox")]);
-      renderStatus(s); renderInbox(items);
+      renderStatus(s); renderInbox(items); loadArtifacts();
       if (!greeted) {
         greeted = true;
         const hour = new Date().getHours();
@@ -627,6 +653,67 @@
     if (meta) div.appendChild(el("span", "meta", meta));
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  // Artifacts: listed in the left panel, opened in the sandboxed viewer.
+  const viewer = document.getElementById("viewer");
+  const viewerFrame = document.getElementById("viewer-frame");
+  const escapeHtml = (s) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  function asDocument(a) {
+    if (a.kind === "html") return a.content;
+    const style = "body{margin:0;padding:24px;background:#0c0703;color:#f3d9b1;font:16px/1.5 system-ui,sans-serif}" +
+                  "pre{white-space:pre-wrap;unicode-bidi:plaintext;font:15px/1.55 Consolas,monospace}";
+    const body = a.kind === "svg" ? a.content : `<pre dir="auto">${escapeHtml(a.content)}</pre>`;
+    return `<!doctype html><meta charset="utf-8"><style>${style}</style>${body}`;
+  }
+  async function openArtifact(name) {
+    try {
+      const a = await api("/api/artifacts/" + encodeURIComponent(name));
+      document.getElementById("viewer-title").textContent = a.title;
+      viewerFrame.srcdoc = asDocument(a);
+      viewer.classList.add("open");
+    } catch (err) {
+      if (err.message !== "unauthorized") say("ai warn", `I couldn't open ${name} (${err.message}).`);
+    }
+  }
+  function closeViewer() { viewer.classList.remove("open"); viewerFrame.srcdoc = ""; }
+  document.getElementById("viewer-close").addEventListener("click", closeViewer);
+  viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && viewer.classList.contains("open")) closeViewer(); });
+
+  async function loadArtifacts() {
+    const box = document.getElementById("artifacts");
+    let list;
+    try { list = await api("/api/artifacts"); } catch { return; }
+    document.getElementById("artifact-count").textContent = list.length ? String(list.length) : "";
+    if (!list.length) {
+      box.replaceChildren(el("div", "empty", onBackup() ? "Artifacts live on the desktop." : "None yet. Ask Jarvis for a report, table or chart."));
+      return;
+    }
+    box.replaceChildren(...list.slice(0, 12).map(a => {
+      const r = el("div", "artifact");
+      const left = el("div", "");
+      left.style.minWidth = "0";
+      const when = new Date(a.updated * 1000).toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit" });
+      left.append(el("div", "k", a.title), el("div", "s", `${a.kind} · ${when}`));
+      const open = el("button", "btn", "OPEN");
+      open.type = "button";
+      open.addEventListener("click", () => openArtifact(a.name));
+      r.append(left, open);
+      return r;
+    }));
+  }
+  function addArtifactButtons(div, names) {
+    if (!div || !names || !names.length) return;
+    const row = el("div", "made");
+    for (const name of names) {
+      const b = el("button", "btn", "OPEN " + name);
+      b.type = "button";
+      b.addEventListener("click", () => openArtifact(name));
+      row.appendChild(b);
+    }
+    div.appendChild(row);
   }
   // The log grows while the orb rises; keep the newest message in view.
   log.addEventListener("transitionend", () => { log.scrollTop = log.scrollHeight; });
@@ -657,7 +744,7 @@
       const chat = await api("/api/conversations/" + id);
       for (const m of chat.messages) {
         if (m.role === "user") say("me", m.text);
-        else say(m.ok ? "ai" : "ai warn", m.text, metaOf(m.model, m.seconds, m.team));
+        else addArtifactButtons(say(m.ok ? "ai" : "ai warn", m.text, metaOf(m.model, m.seconds, m.team)), m.artifacts);
       }
     } catch (err) {
       if (err.message !== "unauthorized") say("ai warn", `I couldn't load that chat (${err.message}).`);
@@ -711,7 +798,7 @@
     pending++;
     window.jarvisState("thinking");
     const chatAtStart = currentChat;
-    let reply, meta = "", failed = false;
+    let reply, meta = "", failed = false, made = [];
     try {
       let task = await api("/api/tasks", { prompt: text, conversation_id: chatAtStart || null });
       if (!chatAtStart) { rememberChat(task.conversation_id); loadChats().catch(() => {}); }
@@ -725,6 +812,7 @@
       failed = task.state !== "done";
       reply = task.state === "queued" || task.state === "running" ? "Still working after 21 minutes; I stopped waiting." : task.answer;
       meta = metaOf(task.model, task.seconds, task.team);
+      made = task.artifacts || [];
       if (currentChat !== task.conversation_id) reply = null;  // the user moved to another chat meanwhile
     } catch (err) {
       failed = true;
@@ -732,7 +820,8 @@
     }
     pending--;
     window.jarvisState("speaking");
-    if (reply !== null) say(failed ? "ai warn" : "ai", reply, meta);
+    if (reply !== null) addArtifactButtons(say(failed ? "ai warn" : "ai", reply, meta), made);
+    if (made.length) loadArtifacts();
     setTimeout(() => window.jarvisState(pending ? "thinking" : "idle"), 1600);
   }
 

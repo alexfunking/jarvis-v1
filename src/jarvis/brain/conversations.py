@@ -33,6 +33,10 @@ class Turn:
     seconds: float | None = None
     ok: bool = True
     team: str = ""  # the subagents that worked on this answer, e.g. "scout×2, expert"
+    artifacts: tuple[str, ...] = ()  # the artifacts this answer created or changed (artifacts.py)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "artifacts", tuple(self.artifacts))  # saved as a JSON list
 
 
 @dataclass(frozen=True, slots=True)

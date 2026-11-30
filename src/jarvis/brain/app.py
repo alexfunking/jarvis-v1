@@ -29,7 +29,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from jarvis.brain import approvals, brief, inbox, status, tasks, team
+from jarvis.brain import approvals, brief, inbox, skills, status, tasks, team
+from jarvis.brain import artifacts as artifact_store
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.local import OllamaChat
@@ -124,6 +125,7 @@ class ImportedTurn(BaseModel):
     seconds: float | None = None
     ok: bool = True
     team: str = Field(default="", max_length=200)
+    artifacts: list[str] = Field(default_factory=list, max_length=50)
 
 
 class ImportedChat(BaseModel):
@@ -158,6 +160,7 @@ def create_app(
     daily: brief.DailyBrief | None = None,
     approval_store: approvals.ApprovalStore | None = None,
     approval_secret: str = "",
+    artifacts_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -301,6 +304,19 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
 
+    # Artifacts: the page fetches one with the token and shows it in a sandboxed frame (no access to the page).
+    @app.get("/api/artifacts", dependencies=[Depends(require_token)])
+    def list_artifacts() -> list[dict[str, object]]:
+        return [] if artifacts_dir is None else [a.to_json() for a in artifact_store.list_artifacts(artifacts_dir)]
+
+    @app.get("/api/artifacts/{name}", dependencies=[Depends(require_token)])
+    def get_artifact(name: str) -> dict[str, object]:
+        found = None if artifacts_dir is None else artifact_store.read_artifact(artifacts_dir, name)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such artifact")
+        artifact, content = found
+        return {**artifact.to_json(), "content": content}
+
     return app
 
 
@@ -318,6 +334,13 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     approvals_config = write_config(
         data / "mcp.json", f"http://{settings.host}:{settings.port}/api/approvals/ask", approval_secret,
         sys.executable) if changes else None
+    # Skills live in the vault (the backup reads the synced copy); each request loads a fresh plugin copy.
+    skills_dir = skills.source_dir(vault) if vault is not None else None
+    if skills_dir is not None and not settings.backup:
+        skills_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir = artifact_folder(settings)
+    if artifacts_dir is not None:
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
     agent = tasks.ClaudeCode(
         workdir=vault or projects,
         extra_dirs=(projects, chats) if vault else (chats,),
@@ -327,12 +350,20 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         memory_writable=not settings.backup,
         team_file=team.write_team_file(data / "team.json"),
         approvals_config=approvals_config,
+        skills_dir=skills_dir,
+        skills_plugin=data / "skills-plugin" if skills_dir is not None else None,
+        artifacts_dir=artifacts_dir,
     )
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats),
-                            log_path=data / "runs.jsonl", local=local)
+                            log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir)
     return queue, agent
+
+
+def artifact_folder(settings: Settings) -> Path | None:
+    """Artifacts are made on the desktop only; the backup writes nothing."""
+    return None if settings.backup else settings.data_dir / "artifacts"
 
 
 def _daily_brief(settings: Settings, queue: tasks.TaskQueue, agent: brief.Completer) -> brief.DailyBrief | None:
@@ -422,6 +453,7 @@ def main() -> int:
         daily=daily,
         approval_store=approvals.ApprovalStore() if approval_secret else None,
         approval_secret=approval_secret,
+        artifacts_dir=artifact_folder(settings),
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),
