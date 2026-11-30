@@ -61,6 +61,7 @@ class Settings:
     # Gemini through Antigravity CLI (gemini.py), used when agy is installed and logged in. JARVIS_GEMINI=0 turns
     # it off.
     gemini: bool = True
+    web: bool = True  # WebSearch and WebFetch for chat requests and the team; JARVIS_WEB=0 turns them off
 
     @property
     def backup(self) -> bool:
@@ -124,6 +125,7 @@ class Settings:
             telegram_chat_id=get("TELEGRAM_CHAT_ID") or jobfinder_env.get("TELEGRAM_CHAT_ID", ""),
             changes=role == "desktop" and (get("JARVIS_CHANGES") or "1").lower() not in ("0", "off", "false", "no"),
             gemini=(get("JARVIS_GEMINI") or "1").lower() not in ("0", "off", "false", "no"),
+            web=(get("JARVIS_WEB") or "1").lower() not in ("0", "off", "false", "no"),
         )
 
 

@@ -233,7 +233,7 @@ def create_app(
         _, rest = tasks.split_override(prompt)
         if not rest.strip() or rest.lstrip().startswith("/"):
             raise HTTPException(status_code=400,
-                                detail="start with /haiku, /sonnet, /opus, /local or /gemini, or with no slash")
+                                detail="start with /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash")
         task = task_queue.submit(prompt, request.conversation_id)
         if task is None:
             raise HTTPException(status_code=404, detail="no such conversation")
@@ -358,7 +358,9 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         oauth_token=settings.claude_oauth_token,
         memory=memory,
         memory_writable=not settings.backup,
-        team_file=team.write_team_file(data / "team.json", extra_tools=(gemini_mcp.TOOL,) if use_gemini else ()),
+        team_file=team.write_team_file(data / "team.json", extra_tools=(
+            *(tasks.WEB_TOOLS if settings.web else ()), *((gemini_mcp.TOOL,) if use_gemini else ()))),
+        web=settings.web,
         approvals_config=approvals_config,
         mcp_config=mcp_file if use_gemini else None,
         mcp_tools=(gemini_mcp.TOOL,) if use_gemini else (),

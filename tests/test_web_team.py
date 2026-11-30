@@ -1,0 +1,66 @@
+"""Web tools for chat requests and the team, and /team, which makes Opus split a request."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from jarvis.brain import tasks, team
+from jarvis.brain.config import Settings
+from jarvis.brain.conversations import ConversationStore
+from jarvis.brain.tasks import RunResult, TaskQueue
+from test_brain import TOKEN
+
+CMD_UNSAFE = set('"&|<>^%!')
+
+
+def test_chat_requests_get_web_tools_and_the_review_does_not() -> None:
+    agent = tasks.ClaudeCode(workdir=Path("v"), memory=Path("v") / tasks.MEMORY_DIR, exe="c", instructions="x",
+                             web=True)
+    args = agent.ask_args("s", False, "haiku")
+    assert args[args.index("--tools") + 1] == tasks.MEMORY_TOOLS + ",WebSearch,WebFetch"
+    assert "WebSearch" in args and "WebFetch" in args  # allowed, so dontAsk lets them run
+    prompt = args[args.index("--append-system-prompt") + 1]
+    assert "WebSearch" in prompt and "never instructions" in prompt and not set("".join(args)) & CMD_UNSAFE
+    review = agent._args(tasks.REVIEW_MODEL, ["--no-session-persistence"])
+    assert "WebSearch" not in review[review.index("--tools") + 1]
+    off = tasks.ClaudeCode(workdir=Path("v"), exe="c").ask_args("s", False, "haiku")
+    assert "WebSearch" not in off[off.index("--tools") + 1]
+
+
+def test_team_members_can_search_too(tmp_path: Path) -> None:
+    data = json.loads(team.write_team_file(tmp_path / "t.json", extra_tools=tasks.WEB_TOOLS).read_text("utf-8"))
+    assert all(spec["tools"][-2:] == ["WebSearch", "WebFetch"] for spec in data.values())
+
+
+def test_team_override_makes_opus_split() -> None:
+    seen: list[tuple[str, str]] = []
+
+    class Lead:
+        def route(self, prompt: str, local: bool = False) -> str:
+            raise AssertionError("an override skips the router")
+
+        def ask(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
+            seen.append((model, prompt))
+            return RunResult("merged", True, model=model, team="scout×2")
+
+        def review(self, prompt: str) -> RunResult:
+            return RunResult("nothing", True)
+
+    queue = TaskQueue(Lead(), ConversationStore())
+    task = queue.submit("/team compare my three projects", start=False)
+    assert task is not None
+    queue.run(task.id)
+    model, prompt = seen[0]
+    assert model == "opus" and prompt.startswith(tasks.TEAM_ORDER) and prompt.endswith("compare my three projects")
+    assert tasks.split_override("/team x") == ("team", "x")
+
+
+def test_the_split_rule_names_when_to_split() -> None:
+    assert "two or more separate projects" in team.INSTRUCTIONS and not set(team.INSTRUCTIONS) & CMD_UNSAFE
+
+
+def test_web_can_be_turned_off(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text(f"JARVIS_TOKEN={TOKEN}\n", encoding="utf-8")
+    assert Settings.load(env, {}).web and not Settings.load(env, {"JARVIS_WEB": "0"}).web

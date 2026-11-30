@@ -173,9 +173,22 @@
     padding-top: 14px;
   }
   .command .ring { width: 54px; height: 54px; border-radius: 50%; border: 1px solid var(--line);
-                   display: grid; place-items: center; flex: none; }
+                   display: grid; place-items: center; flex: none; background: transparent; cursor: pointer;
+                   padding: 0; }
   .command .ring::after { content: ""; width: 18px; height: 18px; border-radius: 50%;
-                          border: 2px solid var(--amber); box-shadow: 0 0 12px var(--amber); }
+                          border: 2px solid var(--amber); box-shadow: 0 0 12px var(--amber);
+                          transition: transform 0.2s, background 0.2s; }
+  .command .ring:hover { border-color: var(--amber); }
+  .command .ring:disabled { opacity: 0.35; cursor: not-allowed; }
+  /* Listening: the mic fills and pulses while the browser hears you. */
+  .command .ring.listening { border-color: var(--amber-hot); animation: mic-pulse 1.1s ease-in-out infinite; }
+  .command .ring.listening::after { background: var(--amber); transform: scale(1.25); }
+  @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 173, 59, 0.55); }
+                         50% { box-shadow: 0 0 0 10px rgba(255, 173, 59, 0); } }
+  .voice-controls { display: flex; flex-direction: column; gap: 4px; flex: none; }
+  .voice-controls .btn { height: 25px; padding: 0 8px; font-size: 11px; }
+  .voice-controls .btn[aria-pressed="false"] { opacity: 0.45; text-decoration: line-through; }
+  @media (prefers-reduced-motion: reduce) { .command .ring.listening { animation: none; } }
   .command input {
     flex: 1; height: 54px; background: rgba(20, 10, 2, 0.8); border: 1px solid var(--line);
     color: var(--amber-hot); font-family: var(--ui); font-size: 20px; padding: 0 18px; outline: none;
@@ -215,7 +228,7 @@
     .panel.left { grid-row: 3; }
     .panel.right { grid-row: 4; }
     .command { grid-row: 5; flex-wrap: wrap; gap: 8px; }
-    .command .ring { display: none; }
+    .command .ring { width: 46px; height: 46px; }
     .chats { width: 100%; }
     .chats select { flex: 1; width: auto; min-width: 0; height: 40px; }
     .chats .btn { height: 40px; }
@@ -262,14 +275,18 @@
   </section>
 
   <form class="command" id="command" autocomplete="off">
-    <div class="ring" aria-hidden="true"></div>
+    <button class="ring" type="button" id="mic" title="Speak to Jarvis (Ctrl+Space)" aria-label="Speak to Jarvis"></button>
+    <div class="voice-controls">
+      <button class="btn" type="button" id="lang" title="Language you speak in">HE</button>
+      <button class="btn" type="button" id="voice" title="Spoken answers when you speak" aria-pressed="true">VOICE</button>
+    </div>
     <div class="chats">
       <select id="chat" aria-label="Conversation"><option value="">New chat</option></select>
       <button class="btn" type="button" id="new-chat" title="Start a new chat">NEW</button>
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat">✕</button>
     </div>
-    <input id="input" placeholder="Ask Jarvis…  (/opus, /sonnet, /haiku or /local to choose the model)" aria-label="Ask Jarvis" dir="auto">
+    <input id="input" placeholder="Ask Jarvis…  (Ctrl+Space to speak · /opus /sonnet /haiku /local /gemini /team)" aria-label="Ask Jarvis" dir="auto">
     <button class="btn send" type="submit">SEND</button>
   </form>
 </div>
@@ -343,7 +360,7 @@
   let energy = 0.35, energyTarget = 0.35;
   window.jarvisState = (next) => {
     state = next;
-    energyTarget = next === "thinking" ? 1 : next === "speaking" ? 0.7 : 0.35;
+    energyTarget = next === "thinking" ? 1 : next === "speaking" ? 0.7 : next === "listening" ? 0.55 : 0.35;
     const el = document.getElementById("state");
     el.textContent = next;
     el.classList.toggle("thinking", next !== "idle");
@@ -794,7 +811,7 @@
     }
   }
 
-  async function ask(text) {
+  async function ask(text, spoken = false) {
     pending++;
     window.jarvisState("thinking");
     const chatAtStart = currentChat;
@@ -822,18 +839,143 @@
     window.jarvisState("speaking");
     if (reply !== null) addArtifactButtons(say(failed ? "ai warn" : "ai", reply, meta), made);
     if (made.length) loadArtifacts();
+    // Asked by voice: he answers out loud too, and the orb stays "speaking" until he is done.
+    if (spoken && reply && !failed && speakAloud(reply)) return;
     setTimeout(() => window.jarvisState(pending ? "thinking" : "idle"), 1600);
   }
+
+  // ---- Voice (Phase V, stage 1): the browser hears you and reads answers aloud ----------------------------
+  // Recognition is the browser's own (Edge and Chrome send the audio to their cloud to transcribe); answers are
+  // read with its voices, preferring the natural ones. Typed requests stay silent.
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micButton = document.getElementById("mic");
+  const langButton = document.getElementById("lang");
+  const voiceButton = document.getElementById("voice");
+  const LANG_KEY = "jarvis-voice-lang", VOICE_KEY = "jarvis-voice-on";
+  const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+                  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+  let voiceLang = store.get(LANG_KEY, "he-IL");
+  let voiceOn = store.get(VOICE_KEY, "1") === "1";
+  let recognizer = null, heardByVoice = false;
+
+  function showVoiceControls() {
+    langButton.textContent = voiceLang.startsWith("he") ? "HE" : "EN";
+    langButton.title = voiceLang.startsWith("he") ? "You speak Hebrew (click for English)" : "You speak English (click for Hebrew)";
+    voiceButton.setAttribute("aria-pressed", String(voiceOn));
+    voiceButton.title = voiceOn ? "Spoken answers are on (click to mute)" : "Spoken answers are off";
+  }
+  langButton.addEventListener("click", () => {
+    voiceLang = voiceLang.startsWith("he") ? "en-US" : "he-IL";
+    store.set(LANG_KEY, voiceLang);
+    showVoiceControls();
+  });
+  voiceButton.addEventListener("click", () => {
+    voiceOn = !voiceOn;
+    store.set(VOICE_KEY, voiceOn ? "1" : "0");
+    if (!voiceOn) stopSpeaking();
+    showVoiceControls();
+  });
+  showVoiceControls();
+
+  if (!Recognition) {
+    micButton.disabled = true;
+    micButton.title = "This browser cannot hear you. Use Edge or Chrome.";
+  }
+
+  function stopListening() { if (recognizer) recognizer.stop(); }
+  function startListening() {
+    if (!Recognition || recognizer) return;
+    stopSpeaking();
+    const r = new Recognition();
+    r.lang = voiceLang;
+    r.interimResults = true;
+    r.continuous = false;
+    r.maxAlternatives = 1;
+    let finalText = "";
+    r.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const part = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += part; else interim += part;
+      }
+      input.value = (finalText + interim).trim();
+    };
+    r.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        say("ai warn", "I can't use the microphone. Allow it for this page in the browser (the icon in the address bar).");
+      } else if (event.error !== "no-speech" && event.error !== "aborted") {
+        say("ai warn", `I couldn't hear that (${event.error}).`);
+      }
+    };
+    r.onend = () => {
+      recognizer = null;
+      micButton.classList.remove("listening");
+      micButton.setAttribute("aria-label", "Speak to Jarvis");
+      if (!pending) window.jarvisState("idle");
+      const text = finalText.trim();
+      if (text) { input.value = text; heardByVoice = true; document.getElementById("command").requestSubmit(); }
+    };
+    recognizer = r;
+    micButton.classList.add("listening");
+    micButton.setAttribute("aria-label", "Listening; click to stop");
+    window.jarvisState("listening");
+    try { r.start(); } catch { recognizer = null; micButton.classList.remove("listening"); }
+  }
+  micButton.addEventListener("click", () => (recognizer ? stopListening() : startListening()));
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.code === "Space") { e.preventDefault(); recognizer ? stopListening() : startListening(); }
+    if (e.key === "Escape") { stopListening(); stopSpeaking(); }
+  });
+
+  // Spoken answers: plain sentences, cut near 450 characters; the full answer stays on screen.
+  const isHebrew = (s) => /[֐-׿]/.test(s);
+  function spokenText(text) {
+    let plain = text.replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "")
+      .replace(/^[#>\-*\s]+/gm, "").replace(/[*_~|]+/g, "").replace(/\s+/g, " ").trim();
+    if (plain.length > 450) {
+      const cut = plain.slice(0, 450);
+      const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+      plain = (end > 150 ? cut.slice(0, end + 1) : cut) + (isHebrew(plain) ? " התשובה המלאה על המסך." : " The full answer is on screen.");
+    }
+    return plain;
+  }
+  function pickVoice(lang) {
+    const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+    const mine = voices.filter(v => v.lang.toLowerCase().startsWith(lang));
+    return mine.find(v => /natural|online/i.test(v.name)) || mine[0] || null;
+  }
+  function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); }
+  function speakAloud(text) {
+    if (!voiceOn || !window.speechSynthesis) return false;
+    const plain = spokenText(text);
+    if (!plain) return false;
+    stopSpeaking();
+    const u = new SpeechSynthesisUtterance(plain);
+    const lang = isHebrew(plain) ? "he" : "en";
+    const voice = pickVoice(lang);
+    if (voice) u.voice = voice;
+    u.lang = voice ? voice.lang : (lang === "he" ? "he-IL" : "en-US");
+    u.rate = 1.05;
+    u.onstart = () => window.jarvisState("speaking");
+    u.onend = u.onerror = () => window.jarvisState(pending ? "thinking" : "idle");
+    speechSynthesis.speak(u);
+    return true;
+  }
+  if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
 
   document.getElementById("command").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
+    const spoken = heardByVoice;
+    heardByVoice = false;
     input.value = "";
     window.jarvisChat(true);
     say("me", text);
-    ask(text);
+    ask(text, spoken);
   });
+  input.addEventListener("input", () => { heardByVoice = false; });  // edited by hand: a typed request
   chatSelect.addEventListener("change", () => openChat(chatSelect.value));
   document.getElementById("new-chat").addEventListener("click", () => { openChat(""); input.focus(); });
   document.getElementById("brief").addEventListener("click", async (e) => {
