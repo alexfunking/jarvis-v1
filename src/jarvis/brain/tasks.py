@@ -284,6 +284,7 @@ class ClaudeCode:
     # folder it is copied to before each request, passed with --plugin-dir and the Skill tool.
     skills_dir: Path | None = None
     skills_plugin: Path | None = None
+    skills_imported: Path | None = None  # the user's skills copied in (data/imported-skills); never written
     # Where Jarvis keeps his artifacts (artifacts.py); written freely, only where memory is writable.
     artifacts_dir: Path | None = None
     exe: str | None = field(default_factory=find_claude)
@@ -367,7 +368,7 @@ class ClaudeCode:
         stdin = prompt if resume else with_memory(prompt, self.read_memory())
         if self.skills_dir is not None and self.skills_plugin is not None:
             try:  # the skills as they are now, including any Jarvis made in the last request
-                build_skills_plugin(self.skills_dir, self.skills_plugin)
+                build_skills_plugin(self.skills_dir, self.skills_plugin, self.skills_imported)
             except OSError:
                 pass  # the previous copy still loads
         timeout = CHANGE_TIMEOUT_SECONDS if self.approvals_config is not None else TIMEOUT_SECONDS

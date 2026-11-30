@@ -36,6 +36,19 @@ def test_the_vault_skills_are_copied_into_a_fresh_plugin(tmp_path: Path) -> None
     assert list((target / "skills").iterdir()) == []
 
 
+def test_imported_skills_load_and_jarvis_own_version_wins(tmp_path: Path) -> None:
+    imported = tmp_path / "imported-skills"
+    for name, text in (("pdf", "imported pdf"), ("tables", "imported tables")):
+        (imported / name).mkdir(parents=True)
+        (imported / name / "SKILL.md").write_text(text, encoding="utf-8")
+    source = tmp_path / "vault-skills"
+    (source / "tables").mkdir(parents=True)
+    (source / "tables" / "SKILL.md").write_text("jarvis tables", encoding="utf-8")
+    target = skills.build_plugin(source, tmp_path / "plugin", imported)
+    assert (target / "skills" / "pdf" / "SKILL.md").read_text(encoding="utf-8") == "imported pdf"
+    assert (target / "skills" / "tables" / "SKILL.md").read_text(encoding="utf-8") == "jarvis tables"
+
+
 def test_allow_rule_uses_the_form_claude_code_matches_on_windows() -> None:
     rule = artifacts.allow_rule(Path(r"C:\Users\me\jarvis\data\artifacts"))
     if os.name == "nt":

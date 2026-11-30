@@ -352,6 +352,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         approvals_config=approvals_config,
         skills_dir=skills_dir,
         skills_plugin=data / "skills-plugin" if skills_dir is not None else None,
+        skills_imported=data / "imported-skills",
         artifacts_dir=artifacts_dir,
     )
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None

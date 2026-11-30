@@ -49,8 +49,10 @@ def skill_folders(source: Path) -> list[Path]:
     return sorted(p for p in source.iterdir() if p.is_dir() and NAME_RE.match(p.name) and (p / "SKILL.md").is_file())
 
 
-def build_plugin(source: Path, target: Path) -> Path:
-    """Copy the skills into a fresh plugin folder for --plugin-dir; returns it."""
+def build_plugin(source: Path, target: Path, imported: Path | None = None) -> Path:
+    """Copy the skills into a fresh plugin folder for --plugin-dir; returns it. `imported` holds skills copied
+    from the user's Claude account (data/imported-skills, read only for Jarvis); Jarvis's own skill of the
+    same name wins."""
     skills = target / "skills"
     if skills.exists():
         shutil.rmtree(skills)
@@ -61,6 +63,10 @@ def build_plugin(source: Path, target: Path) -> Path:
         "name": PLUGIN_NAME, "version": "0.1.0",
         "description": "Skills Jarvis made for himself: how-to notes for tasks that come back.",
     }, indent=2), encoding="utf-8")
+    for folder in skill_folders(imported) if imported is not None else []:
+        shutil.copytree(folder, skills / folder.name)
     for folder in skill_folders(source):
+        if (skills / folder.name).exists():
+            shutil.rmtree(skills / folder.name)
         shutil.copytree(folder, skills / folder.name)
     return target
