@@ -851,10 +851,10 @@
   const micButton = document.getElementById("mic");
   const langButton = document.getElementById("lang");
   const voiceButton = document.getElementById("voice");
-  const LANG_KEY = "jarvis-voice-lang", VOICE_KEY = "jarvis-voice-on";
+  const LANG_KEY = "jarvis-voice-lang-v2", VOICE_KEY = "jarvis-voice-on";  // v2: English became the default
   const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
                   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
-  let voiceLang = store.get(LANG_KEY, "he-IL");
+  let voiceLang = store.get(LANG_KEY, "en-US");
   let voiceOn = store.get(VOICE_KEY, "1") === "1";
   let recognizer = null, heardByVoice = false;
 
@@ -940,10 +940,17 @@
     }
     return plain;
   }
+  // A male voice: the known male voices first (natural ones before the rest), then any voice whose name is not a
+  // known female one. Voice names are what Edge, Chrome and Windows give them.
+  const MALE = /\b(Andrew|Guy|Christopher|Eric|Brian|Davis|Roger|Steffan|Tony|Jason|Ryan|Thomas|Liam|William|Avri|Asaf|David|Mark|George|James|Daniel|Google UK English Male)\b/i;
+  const FEMALE = /\b(Aria|Jenny|Michelle|Ana|Emma|Ava|Sonia|Libby|Maisie|Natasha|Clara|Hila|Zira|Hazel|Susan|Samantha|Karen|Female)\b/i;
   function pickVoice(lang) {
     const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
     const mine = voices.filter(v => v.lang.toLowerCase().startsWith(lang));
-    return mine.find(v => /natural|online/i.test(v.name)) || mine[0] || null;
+    const natural = (v) => /natural|online/i.test(v.name);
+    return mine.find(v => MALE.test(v.name) && natural(v)) || mine.find(v => MALE.test(v.name))
+      || mine.find(v => !FEMALE.test(v.name) && natural(v)) || mine.find(v => !FEMALE.test(v.name))
+      || mine[0] || null;
   }
   function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); }
   function speakAloud(text) {
