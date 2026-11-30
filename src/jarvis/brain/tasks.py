@@ -174,6 +174,10 @@ def system_prompt(vault: Path | None, projects: Path, backup: bool = False, chat
     parts.append(
         "Answer in the language of the request. Be concise. Plain text, short paragraphs or lists, no tables."
     )
+    parts.append(
+        "The interface renders math: write every equation or formula in LaTeX, inline as \\( ... \\) and on its "
+        "own line as $$ ... $$. Never use a single dollar sign around math, since one may stand for money."
+    )
     return " ".join(parts)
 
 

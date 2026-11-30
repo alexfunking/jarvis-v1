@@ -180,7 +180,9 @@ def history_prompt(prompt: str, memory: str, turns: Sequence[tuple[str, str]]) -
     """A whole request for Gemini: the memory index and the chat so far go in front, since agy keeps no
     session for Jarvis. `turns` are (who, text) pairs, newest last."""
     parts = ["You are Jarvis, the user's personal assistant, answering in the Jarvis interface through Gemini. "
-             "You can read files but change nothing. Answer in the language of the request. Be concise."]
+             "You can read files but change nothing. Answer in the language of the request. Be concise. "
+             "Write equations in LaTeX, inline as \\( ... \\) and on their own line as $$ ... $$, never with a "
+             "single dollar sign."]
     if memory.strip():
         parts.append(f"Background from your memory note. Use it, but do not reply to it:\n<jarvis_memory>\n"
                      f"{memory.strip()[:6000]}\n</jarvis_memory>")

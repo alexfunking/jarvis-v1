@@ -10,6 +10,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Jarvis">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<script defer src="/vendor/katex/katex.min.js"></script>
+<script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
@@ -131,6 +134,7 @@
                background: #0c0703; display: flex; flex-direction: column; gap: 12px; }
   .gate h3 { margin: 0; font-family: var(--mono); font-weight: 400; color: var(--amber-hot); letter-spacing: 0.3em; }
   .gate p { margin: 0; color: var(--muted); font-size: 15px; }
+  .gate .gate-error { color: var(--warn); min-height: 1em; }
   .gate input { height: 44px; background: #140a02; border: 1px solid var(--line); color: var(--amber-hot);
                 font-family: var(--mono); font-size: 15px; padding: 0 12px; outline: none; }
 
@@ -152,6 +156,9 @@
   .msg.me::before { content: "› "; color: var(--amber-dim); }
   .msg.ai { color: var(--amber-hot); text-shadow: 0 0 10px rgba(255, 173, 59, 0.35); white-space: pre-wrap; }
   .msg.warn { color: var(--warn); text-shadow: none; }
+  .msg .katex { color: var(--text); text-shadow: none; font-size: 1.08em; }
+  .msg .katex-display { margin: 8px 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0;
+                        unicode-bidi: isolate; direction: ltr; }
   /* A change Jarvis wants to make: nothing happens until the user approves it here. */
   .approval { border: 1px solid var(--amber); border-left-width: 3px; background: rgba(40, 20, 4, 0.85);
               padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -224,16 +231,23 @@
     .brand { flex: 1; }
     .clock { font-size: 16px; }
     .panel { clip-path: none; }
+    /* Phone: the chat, then the input (kept at the bottom of the screen), then the panels. */
     .center { grid-row: 2; }
-    .panel.left { grid-row: 3; }
-    .panel.right { grid-row: 4; }
-    .command { grid-row: 5; flex-wrap: wrap; gap: 8px; }
+    .command { grid-row: 3; flex-wrap: wrap; gap: 8px; position: sticky; bottom: 0; z-index: 5;
+               background: linear-gradient(180deg, rgba(5, 3, 2, 0.6), var(--bg) 18px);
+               padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+    .panel.left { grid-row: 4; }
+    .panel.right { grid-row: 5; }
     .command .ring { width: 46px; height: 46px; }
-    .chats { width: 100%; }
+    .chats { width: 100%; order: -1; }
     .chats select { flex: 1; width: auto; min-width: 0; height: 40px; }
     .chats .btn { height: 40px; }
-    .hud { grid-template-rows: 56px 46vh auto auto auto; }
-    #orb { position: absolute; height: calc(46vh + 70px); }
+    .command input { height: 46px; font-size: 17px; min-width: 0; }
+    .send { height: 46px; padding: 0 14px; }
+    .hud { grid-template-rows: 56px 46vh auto auto auto; grid-template-rows: 56px 46dvh auto auto auto; }
+    .hud.chatting { grid-template-rows: 56px 62vh auto auto auto; grid-template-rows: 56px 62dvh auto auto auto; }
+    #orb { position: absolute; height: calc(46vh + 70px); height: calc(46dvh + 70px); }
+    .hud.chatting #orb { height: calc(62vh + 70px); height: calc(62dvh + 70px); }
     .brand { font-size: 20px; letter-spacing: 0.3em; }
     .ticks { display: none; }
   }
@@ -284,6 +298,7 @@
       <select id="chat" aria-label="Conversation"><option value="">New chat</option></select>
       <button class="btn" type="button" id="new-chat" title="Start a new chat">NEW</button>
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
+      <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat">✕</button>
     </div>
     <input id="input" placeholder="Ask Jarvis…  (Ctrl+Space to speak · /opus /sonnet /haiku /local /gemini /team)" aria-label="Ask Jarvis" dir="auto">
@@ -302,8 +317,9 @@
 <div class="gate" id="gate">
   <form id="gate-form" autocomplete="off">
     <h3>ACCESS</h3>
-    <p>Paste the JARVIS_TOKEN from the desktop's .env. This device remembers it, so you are asked only once.</p>
-    <input id="gate-token" type="password" aria-label="Access token">
+    <p>Enter the 6-digit pairing code from PAIR on a device that already has Jarvis, or paste the JARVIS_TOKEN from the desktop's .env. This device remembers it, so you are asked only once.</p>
+    <input id="gate-token" type="password" aria-label="Pairing code or access token" autocomplete="off">
+    <p class="gate-error" id="gate-error" role="alert"></p>
     <button class="btn send" type="submit">UNLOCK</button>
   </form>
 </div>
@@ -374,8 +390,10 @@
   let restY = 0, restR = 0, chatY = 0, chatR = 0;
   window.jarvisChat = (on) => {
     liftTarget = on ? 1 : 0;
+    const changed = hud.classList.contains("chatting") !== on;
     hud.classList.toggle("chatting", on);
     if (reduceMotion) lift = liftTarget;
+    if (changed) requestAnimationFrame(resize);  // on a phone the chat area changes height with the mode
   };
 
   function resize() {
@@ -648,11 +666,31 @@
     }
   }
 
-  document.getElementById("gate-form").addEventListener("submit", (e) => {
+  document.getElementById("gate-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const value = document.getElementById("gate-token").value.trim();
+    const field = document.getElementById("gate-token");
+    const error = document.getElementById("gate-error");
+    const value = field.value.trim();
     if (!value) return;
-    setToken(value);
+    error.textContent = "";
+    let token = value;
+    if (/^\d{6}$/.test(value)) {  // a pairing code: trade it for the token (pairing.py)
+      try {
+        const response = await fetch("/api/pair/claim", { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: value }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.token) {
+          error.textContent = typeof data.detail === "string" ? data.detail : "That code did not work.";
+          return;
+        }
+        token = data.token;
+      } catch {
+        error.textContent = "Jarvis did not answer. Is Tailscale on?";
+        return;
+      }
+    }
+    field.value = "";
+    setToken(token);
     gate.classList.remove("open");
     start();
   });
@@ -668,10 +706,24 @@
   function say(cls, text, meta) {
     const div = el("div", "msg " + cls, text);
     if (meta) div.appendChild(el("span", "meta", meta));
+    if (cls.startsWith("ai")) renderMath(div);
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
     return div;
   }
+
+  // Equations: Jarvis writes LaTeX as \( inline \) and $$ display $$ (never single $, which may be money).
+  // KaTeX is served by the Brain from web/vendor; until it has loaded, the LaTeX shows as text.
+  const MATH_DELIMITERS = [
+    { left: "$$", right: "$$", display: true }, { left: "\\[", right: "\\]", display: true },
+    { left: "\\(", right: "\\)", display: false },
+  ];
+  function renderMath(node) {
+    if (typeof window.renderMathInElement !== "function") return;
+    try { window.renderMathInElement(node, { delimiters: MATH_DELIMITERS, throwOnError: false, output: "htmlAndMathml" }); }
+    catch { /* leave the text as it was */ }
+  }
+  window.addEventListener("load", () => document.querySelectorAll(".msg.ai").forEach(renderMath));
 
   // Artifacts: listed in the left panel, opened in the sandboxed viewer.
   const viewer = document.getElementById("viewer");
@@ -930,7 +982,8 @@
   // Spoken answers: plain sentences, cut near 450 characters; the full answer stays on screen.
   const isHebrew = (s) => /[֐-׿]/.test(s);
   function spokenText(text) {
-    let plain = text.replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1")
+    let plain = text.replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/g, " ")  // equations stay on screen
+      .replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "")
       .replace(/^[#>\-*\s]+/gm, "").replace(/[*_~|]+/g, "").replace(/\s+/g, " ").trim();
     if (plain.length > 450) {
@@ -1002,6 +1055,15 @@
       pending--;
       button.disabled = false;
       window.jarvisState(pending ? "thinking" : "idle");
+    }
+  });
+  document.getElementById("pair").addEventListener("click", async () => {
+    try {
+      const p = await api("/api/pair", {});
+      window.jarvisChat(true);
+      say("ai", `Pairing code: ${p.code}\nOn your phone, open Jarvis and enter this code within ${Math.round(p.expires_in / 60)} minutes. It works once.`);
+    } catch (err) {
+      if (err.message !== "unauthorized") say("ai warn", `I couldn't make a pairing code (${err.message}).`);
     }
   });
   document.getElementById("delete-chat").addEventListener("click", async () => {

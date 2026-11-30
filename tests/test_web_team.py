@@ -60,6 +60,26 @@ def test_the_split_rule_names_when_to_split() -> None:
     assert "two or more separate projects" in team.INSTRUCTIONS and not set(team.INSTRUCTIONS) & CMD_UNSAFE
 
 
+def test_katex_is_served_without_a_token_and_nothing_else_is() -> None:
+    from fastapi.testclient import TestClient
+    from test_brain import EchoAgent
+
+    from jarvis.brain import status
+    from jarvis.brain.app import create_app
+
+    client = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False,
+                                   TaskQueue(EchoAgent(), ConversationStore())))
+    assert client.get("/vendor/katex/katex.min.js").status_code == 200
+    assert client.get("/vendor/katex/contrib/auto-render.min.js").status_code == 200
+    assert client.get("/vendor/../src/jarvis/brain/config.py").status_code == 404
+    assert client.get("/api/status").status_code == 401
+
+
+def test_the_system_prompt_asks_for_latex_and_stays_cmd_safe() -> None:
+    text = tasks.system_prompt(Path(r"C:\Vault"), Path(r"C:\Projects"))
+    assert "$$" in text and "\\(" in text and not set(text) & CMD_UNSAFE
+
+
 def test_web_can_be_turned_off(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text(f"JARVIS_TOKEN={TOKEN}\n", encoding="utf-8")

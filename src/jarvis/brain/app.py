@@ -27,6 +27,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from jarvis.brain import approvals, brief, inbox, skills, status, tasks, team
@@ -34,6 +35,7 @@ from jarvis.brain import artifacts as artifact_store
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.local import OllamaChat
+from jarvis.brain.pairing import PairCodes
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB_INDEX = ROOT / "web" / "index.html"
@@ -148,6 +150,10 @@ class ApprovalAnswer(BaseModel):
     approve: bool
 
 
+class PairClaim(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
 def create_app(
     token: str,
     status_source: StatusSource,
@@ -185,6 +191,31 @@ def create_app(
     @app.get("/icon.svg", include_in_schema=False)
     def icon() -> FileResponse:
         return FileResponse(WEB_INDEX.parent / "icon.svg", media_type="image/svg+xml")
+
+    # Libraries the page uses (KaTeX for equations), kept in the repo so no outside script runs next to the
+    # token. Public code, no data: like the page itself it needs no token.
+    vendor = WEB_INDEX.parent / "vendor"
+    if vendor.is_dir():
+        app.mount("/vendor", StaticFiles(directory=vendor), name="vendor")
+
+    # Pairing a phone (pairing.py): a device with the token asks for a one-time code; the phone trades it for
+    # the token. The claim is the one /api route without the token: a six-digit code that works once, lives five
+    # minutes, and a lock after ten wrong codes.
+    pair_codes = PairCodes(token)
+
+    @app.post("/api/pair", dependencies=[Depends(require_token)])
+    def new_pair_code() -> dict[str, object]:
+        code, seconds = pair_codes.new_code()
+        return {"code": code, "expires_in": seconds}
+
+    @app.post("/api/pair/claim")
+    def claim_pair_code(request: PairClaim) -> dict[str, str]:
+        if pair_codes.locked():
+            raise HTTPException(status_code=429, detail="too many wrong codes; try again in 10 minutes")
+        claimed = pair_codes.claim(request.code)
+        if claimed is None:
+            raise HTTPException(status_code=403, detail="wrong or expired code")
+        return {"token": claimed}
 
     @app.get("/api/role", dependencies=[Depends(require_token)])
     def get_role() -> dict[str, str]:
