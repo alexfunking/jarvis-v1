@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 from mcp.server import MCPServer
 
-from jarvis.brain.approvals import APPROVAL_TIMEOUT_SECONDS, SERVER_NAME, TOOL_NAME, deny
+from jarvis.brain.approvals import APPROVAL_TIMEOUT_SECONDS, PROPOSE_TOOL_NAME, SERVER_NAME, TOOL_NAME, deny
 
 
 def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
@@ -43,6 +43,31 @@ def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
     return deny("The Jarvis interface could not be asked for approval, so this change was not made.")
 
 
+def propose(url: str, secret: str, name: str, client: httpx.Client | None = None) -> str:
+    """Ask the Brain to show the user an MCP server folder and enable it on APPROVE; the outcome as text."""
+    if not url or not secret:
+        return "MCP servers cannot be proposed here: changes are off on this computer."
+    own = client is None
+    http = client or httpx.Client(timeout=APPROVAL_TIMEOUT_SECONDS + 90)
+    try:
+        response = http.post(url, json={"name": name}, headers={"Authorization": f"Bearer {secret}"})
+        answer = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        answer = None
+    finally:
+        if own:
+            http.close()
+    text = answer.get("text") if isinstance(answer, dict) else None
+    if isinstance(text, str):
+        return text
+    return "The Jarvis Brain could not be asked, so the server was not enabled."
+
+
+def propose_url(approval_url: str) -> str:
+    """The propose route next to the approval route on the same Brain."""
+    return approval_url.rsplit("/api/", 1)[0] + "/api/mcps/propose"
+
+
 def write_config(path: Path, url: str, secret: str, python: str,
                  extra: Mapping[str, dict[str, object]] | None = None) -> Path:
     """The `--mcp-config` file: this server when there is a secret, plus `extra` servers (like Gemini's). It
@@ -51,7 +76,8 @@ def write_config(path: Path, url: str, secret: str, python: str,
     if secret:
         servers[SERVER_NAME] = {
             "command": python, "args": ["-m", "jarvis.brain.approve_mcp"],
-            "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret},
+            "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret,
+                    "JARVIS_MCP_PROPOSE_URL": propose_url(url)},
         }
     servers.update(extra or {})
     config = {"mcpServers": servers}
@@ -70,6 +96,14 @@ def build_server() -> MCPServer:
     def approve(tool_name: str, input: dict[str, Any], tool_use_id: str | None = None) -> str:
         """Ask the user to approve a change Jarvis wants to make."""
         return json.dumps(forward(url, secret, tool_name, input))
+
+    proposal_url = os.environ.get("JARVIS_MCP_PROPOSE_URL", "")
+
+    @server.tool(name=PROPOSE_TOOL_NAME, structured_output=False)
+    def propose_mcp(name: str) -> str:
+        """Show the user one of your MCP server folders (02_Projects/Jarvis/MCPs/<name>) and, if they approve,
+        enable it from the next request on. Returns what happened and which tools started."""
+        return propose(proposal_url, secret, name)
 
     return server
 

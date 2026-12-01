@@ -25,6 +25,8 @@ from typing import Final
 SERVER_NAME: Final = "jarvis"  # the MCP server in data/mcp.json
 TOOL_NAME: Final = "approve"
 PROMPT_TOOL: Final = f"mcp__{SERVER_NAME}__{TOOL_NAME}"  # what --permission-prompt-tool names
+PROPOSE_TOOL_NAME: Final = "propose_mcp"  # asks the user to enable one of Jarvis's MCP servers (mcps.py)
+PROPOSE_TOOL: Final = f"mcp__{SERVER_NAME}__{PROPOSE_TOOL_NAME}"
 APPROVAL_TIMEOUT_SECONDS: Final = 5 * 60
 MAX_DETAIL_CHARS: Final = 4000
 KEEP: Final = 30
@@ -93,9 +95,12 @@ class ApprovalStore:
         self._changed = threading.Condition()
 
     def open(self, tool: str, tool_input: Mapping[str, object]) -> Approval:
-        summary, detail = describe(tool, tool_input)
+        return self.open_custom(tool, *describe(tool, tool_input))
+
+    def open_custom(self, tool: str, summary: str, detail: str) -> Approval:
+        """An approval the Brain asks for itself (enabling an MCP server), with its own summary and detail."""
         now = self._clock()
-        approval = Approval(uuid.uuid4().hex[:12], tool, summary, detail, now, now + self._timeout)
+        approval = Approval(uuid.uuid4().hex[:12], tool, summary[:200], _clip(detail), now, now + self._timeout)
         with self._changed:
             self._items[approval.id] = approval
             while len(self._items) > KEEP:

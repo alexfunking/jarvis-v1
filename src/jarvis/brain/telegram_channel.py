@@ -29,6 +29,7 @@ from typing import Final
 import httpx
 
 from jarvis.brain.approvals import PENDING, ApprovalStore
+from jarvis.brain.mcps import McpRegistry, summary_lines
 from jarvis.brain.tasks import TaskQueue, prompt_problem
 
 POLL_SECONDS: Final = 25  # Telegram's long poll
@@ -44,7 +45,7 @@ Transcriber = Callable[[Path], "str | None"]  # an audio file -> the words, or N
 HELP: Final = (
     "I'm Jarvis. Write to me as you would in the HUD; /new starts a new chat. "
     "/opus, /sonnet, /haiku, /gemini or /team at the start choose who answers. "
-    "When I want to change something you get APPROVE and REJECT buttons here."
+    "When I want to change something you get APPROVE and REJECT buttons here. /mcps lists the tools I made."
 )
 
 
@@ -145,7 +146,9 @@ class TelegramChannel:
     def __init__(self, api: BotApi, chat_id: str, queue: TaskQueue, state_path: Path,
                  approvals: ApprovalStore | None = None, should_listen: Callable[[], bool] = lambda: True,
                  sleep: Callable[[float], None] = time.sleep, background: bool = True,
-                 transcriber: Transcriber | None = None, voice_dir: Path | None = None) -> None:
+                 transcriber: Transcriber | None = None, voice_dir: Path | None = None,
+                 mcps: McpRegistry | None = None) -> None:
+        self._mcps = mcps
         self._transcriber = transcriber
         self._voice_dir = voice_dir
         self._api = api
@@ -222,6 +225,10 @@ class TelegramChannel:
     def _on_text(self, text: str) -> None:
         if text in ("/start", "/help"):
             self._api.send(self._chat, HELP)
+            return
+        if text == "/mcps":
+            lines = summary_lines(self._mcps.infos()) if self._mcps is not None else ["MCP servers are off here."]
+            self._api.send(self._chat, "\n".join(lines))
             return
         if text == "/new":
             with self._lock:

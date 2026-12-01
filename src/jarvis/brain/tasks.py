@@ -38,7 +38,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Final, Protocol
 
-from jarvis.brain.approvals import PROMPT_TOOL
+from jarvis.brain.approvals import PROMPT_TOOL, PROPOSE_TOOL
+from jarvis.brain.mcps import MCPS_DIR, McpRegistry, RunMcps
 from jarvis.brain.artifacts import allow_rule as artifact_rule
 from jarvis.brain.artifacts import changed as artifacts_changed
 from jarvis.brain.artifacts import instructions as artifact_instructions
@@ -352,30 +353,53 @@ class ClaudeCode:
     mcp_config: Path | None = None
     mcp_tools: tuple[str, ...] = ()
     mcp_instructions: str = ""
+    # Jarvis's own MCP servers (mcps.py): before each chat request the approved ones are added to a fresh config
+    # file, `mcps_config`, next to the servers above. With changes on he may also make and propose new ones.
+    mcps: McpRegistry | None = None
+    mcps_config: Path | None = None
     gemini_route: bool = False  # the router may answer gemini (a GeminiChat is set on the queue)
     web: bool = False  # WebSearch and WebFetch for chat requests (WEB_TOOLS)
     exe: str | None = field(default_factory=find_claude)
 
-    def ask_args(self, session_id: str, resume: bool, model: str) -> list[str]:
+    def ask_args(self, session_id: str, resume: bool, model: str, own_mcps: RunMcps | None = None) -> list[str]:
         session = ["--resume", session_id] if resume else ["--session-id", session_id]
         return self._args(model, session, team=self.team_file is not None and model in TEAM_LEADERS,
-                          changes=self.approvals_config is not None, workshop=True)
+                          changes=self.approvals_config is not None, workshop=True, own_mcps=own_mcps)
+
+    @property
+    def makes_mcps(self) -> bool:
+        """Jarvis may write MCP servers and propose them: changes on (the propose tool) and memory writable."""
+        return (self.mcps is not None and self.approvals_config is not None and self.memory is not None
+                and self.memory_writable)
+
+    def prepare_mcps(self) -> RunMcps | None:
+        """The config for this request with Jarvis's approved MCP servers in it; None to keep the plain one."""
+        if self.mcps is None or self.mcps_config is None:
+            return None
+        try:
+            return self.mcps.prepare(self.approvals_config or self.mcp_config, self.mcps_config, self.makes_mcps)
+        except OSError:
+            return None  # the request still runs, without them
 
     def _args(self, model: str, session: list[str], team: bool = False, changes: bool = False,
-              workshop: bool = False) -> list[str]:
+              workshop: bool = False, own_mcps: RunMcps | None = None) -> list[str]:
         """`workshop`: the skills and artifacts of a chat request (the memory review gets neither)."""
         writes_memory = self.memory is not None and self.memory_writable
         skills = self.skills_plugin if workshop and self.skills_dir is not None else None
         artifacts = self.artifacts_dir if workshop and writes_memory else None
         mcp_tools = self.mcp_tools if workshop and self.mcp_config is not None else ()
+        own_mcps = own_mcps if workshop else None
         if changes and self.approvals_config is not None:
             # "default": what no rule allows becomes a permission prompt, answered by the approval tool.
-            args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(self.approvals_config),
+            config = own_mcps.config if own_mcps is not None else self.approvals_config
+            args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(config),
                     "--strict-mcp-config", "--permission-prompt-tool", PROMPT_TOOL]
             tools = CHANGE_TOOLS
         else:
             args = ["--model", model, "--permission-mode", "dontAsk"]
-            if mcp_tools and self.mcp_config is not None:
+            if own_mcps is not None:
+                args += ["--mcp-config", str(own_mcps.config), "--strict-mcp-config"]
+            elif mcp_tools and self.mcp_config is not None:
                 args += ["--mcp-config", str(self.mcp_config), "--strict-mcp-config"]
             tools = MEMORY_TOOLS if writes_memory or artifacts else READ_ONLY_TOOLS
         web = WEB_TOOLS if workshop and self.web else ()
@@ -386,7 +410,11 @@ class ClaudeCode:
             allowed.append(f"Edit({SKILLS_DIR}/**)")
         if artifacts is not None:
             allowed.append(artifact_rule(artifacts))
+        if own_mcps is not None and self.makes_mcps and changes:
+            allowed += [f"Edit({MCPS_DIR}/**)", PROPOSE_TOOL]  # drafts are free; running one needs the user
         allowed += [*web, *mcp_tools]  # web reading and MCP tools such as ask_gemini, without an approval
+        if own_mcps is not None:
+            allowed += own_mcps.allowed  # the read tools of the approved servers
         if allowed:
             args += ["--allowedTools", *allowed]
         if team and self.team_file is not None:
@@ -396,7 +424,7 @@ class ClaudeCode:
         args += session
         parts = (self.instructions, TEAM_INSTRUCTIONS if team else "", SKILL_INSTRUCTIONS if skills else "",
                  artifact_instructions(artifacts) if artifacts else "", self.mcp_instructions if mcp_tools else "",
-                 WEB_INSTRUCTIONS if web else "")
+                 WEB_INSTRUCTIONS if web else "", own_mcps.instructions if own_mcps is not None else "")
         instructions = " ".join(part for part in parts if part)
         if instructions:
             args += ["--append-system-prompt", instructions]
@@ -445,7 +473,8 @@ class ClaudeCode:
             except OSError:
                 pass  # the previous copy still loads
         timeout = CHANGE_TIMEOUT_SECONDS if self.approvals_config is not None else TIMEOUT_SECONDS
-        return replace(self._run(self.ask_args(session_id, resume, model), stdin, timeout), model=model)
+        args = self.ask_args(session_id, resume, model, self.prepare_mcps())
+        return replace(self._run(args, stdin, timeout), model=model)
 
     def review(self, prompt: str) -> RunResult:
         """A one-off run with the memory tools and no saved session."""

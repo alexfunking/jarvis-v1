@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from jarvis.brain import approvals, brief, inbox, skills, status, sync, tasks, team
+from jarvis.brain import approvals, brief, inbox, mcps, skills, status, sync, tasks, team
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain import daily as daily_mod
 from jarvis.brain.config import ConfigError, Settings
@@ -168,6 +168,10 @@ class ApprovalAnswer(BaseModel):
     approve: bool
 
 
+class McpProposal(BaseModel):
+    name: str = Field(max_length=40)
+
+
 class DailyClaim(BaseModel):
     task: str = Field(max_length=40)
 
@@ -196,6 +200,7 @@ def create_app(
     approval_secret: str = "",
     artifacts_dir: Path | None = None,
     daily_tasks: daily_mod.DailyCoordinator | None = None,
+    mcp_registry: mcps.McpRegistry | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -361,6 +366,40 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
 
+    # Jarvis's own MCP servers (mcps.py). The propose tool asks with the approval secret and waits while the user
+    # reads the code; only the user's APPROVE (with the token, or a press on Telegram) enables a server.
+    @app.post("/api/mcps/propose", dependencies=[Depends(require_approval_secret)])
+    def propose_mcp(request: McpProposal) -> dict[str, str]:
+        if mcp_registry is None:
+            return {"text": "MCP servers are off on this Brain."}
+        shown = mcp_registry.approval_text(request.name)
+        if isinstance(shown, str):
+            return {"text": f"Not proposed: {shown}. Fix it and propose again."}
+        summary, detail, digest = shown
+        approval = store().open_custom(approvals.PROPOSE_TOOL, summary, detail)
+        state = store().wait(approval.id)
+        if state == approvals.REJECTED:
+            return {"text": "The user rejected this server, so it is not enabled. Ask them what to change."}
+        if state != approvals.APPROVED:
+            return {"text": "The user did not answer in time, so the server is not enabled. Say so in your answer."}
+        result = mcp_registry.activate(request.name, digest)
+        if isinstance(result, str):
+            return {"text": f"The user approved it, but it was not enabled: {result}. Fix it and propose again."}
+        asks = [t for t in result.tools if t not in result.read_tools]
+        return {"text": f"Enabled {result.name} from the next request on. Tools: {', '.join(result.tools)}. "
+                        f"Without asking: {', '.join(result.read_tools) or 'none'}; "
+                        f"asking the user each time: {', '.join(asks) or 'none'}."}
+
+    @app.get("/api/mcps", dependencies=[Depends(require_token)])
+    def list_mcps() -> list[dict[str, object]]:
+        return [] if mcp_registry is None else [info.to_json() for info in mcp_registry.infos()]
+
+    @app.delete("/api/mcps/{name}", dependencies=[Depends(require_token)])
+    def disable_mcp(name: str) -> dict[str, bool]:
+        if mcp_registry is None or not mcp_registry.disable(name):
+            raise HTTPException(status_code=404, detail="no such enabled MCP server")
+        return {"disabled": True}
+
     # Daily tasks, one run per day across both computers (daily.py): job-finder's daily.cmd asks here first
     # (scripts\jarvis-daily), and reports at the end.
     def coordinator() -> daily_mod.DailyCoordinator:
@@ -442,6 +481,9 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         mcp_tools=(gemini_mcp.TOOL,) if use_gemini else (),
         mcp_instructions=gemini_mod.TOOL_INSTRUCTIONS if use_gemini else "",
         gemini_route=use_gemini,
+        # Jarvis's own MCP servers from the vault, in the version approved on this computer (not on the backup).
+        mcps=mcps.McpRegistry(vault / mcps.MCPS_DIR, data) if vault is not None and not settings.backup else None,
+        mcps_config=data / "mcp-run.json",
         skills_dir=skills_dir,
         skills_plugin=data / "skills-plugin" if skills_dir is not None else None,
         skills_imported=data / "imported-skills",
@@ -577,7 +619,7 @@ def main() -> int:
                 if settings.gemini and gemini_mod.find_agy() else None)
         channel = TelegramChannel(BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id, queue,
                                   settings.data_dir / "telegram.json", approval_store, listen,
-                                  transcriber=hear, voice_dir=voice_dir)
+                                  transcriber=hear, voice_dir=voice_dir, mcps=agent.mcps)
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
@@ -594,6 +636,7 @@ def main() -> int:
         approval_secret=approval_secret,
         artifacts_dir=artifact_folder(settings),
         daily_tasks=tasks_today,
+        mcp_registry=agent.mcps,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),
