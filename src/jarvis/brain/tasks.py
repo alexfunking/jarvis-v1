@@ -229,6 +229,40 @@ def split_override(prompt: str) -> tuple[str | None, str]:
     return match[1].lower(), prompt[match.end():]
 
 
+QUICK_MAX_CHARS: Final = 60
+# Words that mean a request needs more than Haiku (the router sends memory, hard reasoning and real work to
+# Sonnet or Opus), in English and Hebrew. With one of them, the router decides as before.
+NOT_QUICK_RE: Final = re.compile(
+    r"remember|forget|memory|prove|proof|design|architect|debug|analy[sz]|compare|plan|write|code|implement|"
+    r"explain|why|summar|research|fix|change|create|build|"
+    r"rephrase|reword|translat|draft|"  # text work the router may give the free local model
+    r"נסח|תנסח|תרגם|תתרגם|נוסח|"
+    r"זכור|תזכור|לזכור|שכח|זיכרון|הוכח|תכנן|תכנון|השווה|הסבר|תסביר|למה|קוד|תכתוב|כתוב|נתח|ניתוח|סכם|תסכם|"
+    r"תתקן|תשנה|תיצור|תבנה|מחקר",
+    re.IGNORECASE,
+)
+
+
+def quick_route(prompt: str) -> str | None:
+    """Haiku for a short, single-line message with no sign of real work (a greeting, a quick status
+    question); None sends the request to the router as before."""
+    text = prompt.strip()
+    if not text or len(text) > QUICK_MAX_CHARS or "\n" in text or NOT_QUICK_RE.search(text):
+        return None
+    return "haiku"
+
+
+def prompt_problem(prompt: str) -> str:
+    """Why a request cannot be sent, or "" when it can. Shared by the HUD's API and the Telegram channel:
+    Claude Code reads a leading "/" as one of its own commands, so only the model choice may start with one."""
+    if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+        return f"prompt must be 1 to {MAX_PROMPT_CHARS} characters"
+    _, rest = split_override(prompt.strip())
+    if not rest.strip() or rest.lstrip().startswith("/"):
+        return "start with /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash"
+    return ""
+
+
 def parse_route(answer: str, local: bool = False, gemini: bool = False) -> str:
     choices = (*MODELS, *([LOCAL] if local else []), *([GEMINI] if gemini else []))
     words = re.findall(r"[a-z]+", answer.lower())
@@ -537,7 +571,8 @@ class TaskQueue:
             prompt = prompt or task.prompt
             local = self._local is not None and self._local.available()
             if model is None:
-                model = self._agent.route(prompt, local)
+                # A short simple message goes straight to Haiku: the router is a whole Claude call (5 to 8 s).
+                model = quick_route(prompt) or self._agent.route(prompt, local)
             if model == LOCAL and not local:
                 model = LOCAL_FALLBACK
             if model == TEAM:

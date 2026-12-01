@@ -158,8 +158,9 @@ class ConversationStore:
         self._path = path
         self.transcripts = transcripts
         self.origin = origin
-        # While the laptop is still the read-only backup (until N7 step 6) it never reviews memory, so the
-        # desktop reviews chats from both computers.
+        # Each computer reviews only its own chats (`origin`), so no chat is reviewed twice. `review_all` is for a
+        # computer whose peer is a read-only backup that never reviews; the Brain no longer sets it (1.12.2026,
+        # when the laptop became a full copy).
         self.review_all = review_all
         self._lock = threading.Lock()
         self._clock_last = 0.0

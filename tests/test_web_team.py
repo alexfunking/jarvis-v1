@@ -80,6 +80,14 @@ def test_the_system_prompt_asks_for_latex_and_stays_cmd_safe() -> None:
     assert "$$" in text and "\\(" in text and not set(text) & CMD_UNSAFE
 
 
+def test_short_simple_messages_skip_the_router() -> None:
+    for quick in ("hi", "מה המצב?", "what's the time in Tokyo?", "תודה"):
+        assert tasks.quick_route(quick) == "haiku", quick
+    for routed in ("remember that I like tea", "תזכור שאני אוהב תה", "rephrase this", "תתרגם לאנגלית",
+                   "why does my code fail?", "x" * 61, "line one\nline two", "prove that 2 is prime", ""):
+        assert tasks.quick_route(routed) is None, routed
+
+
 def test_web_can_be_turned_off(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text(f"JARVIS_TOKEN={TOKEN}\n", encoding="utf-8")

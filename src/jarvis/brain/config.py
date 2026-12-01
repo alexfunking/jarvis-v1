@@ -70,6 +70,10 @@ class Settings:
     peer_url: str = ""
     sync_token: str = ""
 
+    # Jarvis's own Telegram bot (telegram_channel.py), separate from job-finder's; it answers this chat only.
+    jarvis_telegram_token: str = ""
+    jarvis_telegram_chat_id: str = ""
+
     @property
     def sync(self) -> bool:
         return bool(self.sync_host and self.peer_url and self.sync_token)
@@ -121,6 +125,10 @@ class Settings:
         sync_port_text = get("JARVIS_SYNC_PORT") or "8710"
         if not sync_port_text.isdigit():
             raise ConfigError(f"JARVIS_SYNC_PORT must be a number, got {sync_port_text!r}")
+        jarvis_bot = get("JARVIS_TELEGRAM_TOKEN")
+        if jarvis_bot and jarvis_bot == (get("TELEGRAM_BOT_TOKEN") or jobfinder_env.get("TELEGRAM_BOT_TOKEN", "")):
+            raise ConfigError("JARVIS_TELEGRAM_TOKEN must be a bot of its own: job-finder reads its bot's updates "
+                              "for the digest buttons, and a bot's updates go to one reader only")
         brief_time = get("BRIEF_TIME") or "07:30"
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", brief_time):
             raise ConfigError(f"BRIEF_TIME must look like 07:30, got {brief_time!r}")
@@ -155,6 +163,9 @@ class Settings:
             sync_port=int(sync_port_text),
             peer_url=get("JARVIS_PEER_URL").rstrip("/"),
             sync_token=sync_token,
+            jarvis_telegram_token=jarvis_bot,
+            jarvis_telegram_chat_id=get("JARVIS_TELEGRAM_CHAT_ID") or get("TELEGRAM_CHAT_ID")
+            or jobfinder_env.get("TELEGRAM_CHAT_ID", ""),
         )
 
 

@@ -42,6 +42,21 @@ def test_parse_the_answer_line() -> None:
     assert not gemini.parse_answer("not json", "pro").ok
 
 
+def test_a_withdrawn_model_falls_back_to_the_strong_one(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    class Cli(gemini.GeminiCli):
+        def _ask_once(self, prompt: str, model: str, timeout: int) -> gemini.GeminiAnswer:
+            asked.append(model)
+            if model == "flash":
+                return gemini.GeminiAnswer(f"model x {gemini.UNKNOWN_MODEL} in settings", False, model)
+            return gemini.GeminiAnswer("ok", True, model)
+
+    cli = Cli(tmp_path / "s.json", tmp_path, exe="agy")
+    assert cli.ask("hi", "flash").ok and asked == ["flash", "pro"]
+    assert gemini.MODELS["flash"].startswith("gemini-4-hydrogen")
+
+
 def test_without_agy_nothing_runs(tmp_path: Path) -> None:
     cli = gemini.GeminiCli(tmp_path / "missing.json", tmp_path, exe=None)
     assert not cli.available() and not cli.ask("hi").ok

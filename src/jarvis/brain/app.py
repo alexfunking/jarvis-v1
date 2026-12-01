@@ -288,13 +288,9 @@ def create_app(
     @app.post("/api/tasks", dependencies=[Depends(require_token)])
     def post_task(request: AskRequest) -> dict[str, object]:
         prompt = request.prompt.strip()
-        if not prompt or len(prompt) > tasks.MAX_PROMPT_CHARS:
-            raise HTTPException(status_code=400, detail=f"prompt must be 1 to {tasks.MAX_PROMPT_CHARS} characters")
-        # Claude Code reads a leading "/" as one of its own commands; only the model choice is allowed.
-        _, rest = tasks.split_override(prompt)
-        if not rest.strip() or rest.lstrip().startswith("/"):
-            raise HTTPException(status_code=400,
-                                detail="start with /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash")
+        problem = tasks.prompt_problem(prompt)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
         task = task_queue.submit(prompt, request.conversation_id)
         if task is None:
             raise HTTPException(status_code=404, detail="no such conversation")
@@ -454,7 +450,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats,
-                                                     origin=settings.origin, review_all=not settings.backup),
+                                                     origin=settings.origin),  # each computer reviews its own chats
                             log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir,
                             gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None)
     return queue, agent
@@ -564,6 +560,25 @@ def main() -> int:
                                       runs=queue.run_log)
         threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
     tasks_today = daily_mod.DailyCoordinator(markers, sync_client)
+    approval_store = approvals.ApprovalStore() if approval_secret else None
+    # Telegram (stage T): the desktop reads Jarvis's bot; the laptop only while the desktop is unreachable.
+    if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
+        from jarvis.brain.telegram_channel import BotApi, TelegramChannel
+
+        def listen() -> bool:
+            if settings.origin == "desktop" or sync_client is None:
+                return True
+            return sync_client.last is not None and not sync_client.last.reachable
+
+        from jarvis.brain import gemini as gemini_mod
+
+        voice_dir = settings.data_dir / "voice"
+        hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
+                if settings.gemini and gemini_mod.find_agy() else None)
+        channel = TelegramChannel(BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id, queue,
+                                  settings.data_dir / "telegram.json", approval_store, listen,
+                                  transcriber=hear, voice_dir=voice_dir)
+        threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
         live_status(settings, queue, daily, sync_client),
@@ -575,7 +590,7 @@ def main() -> int:
         cors_origins=settings.cors_origins,
         sync_on=settings.sync,
         daily=daily,
-        approval_store=approvals.ApprovalStore() if approval_secret else None,
+        approval_store=approval_store,
         approval_secret=approval_secret,
         artifacts_dir=artifact_folder(settings),
         daily_tasks=tasks_today,

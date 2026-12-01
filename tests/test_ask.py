@@ -165,7 +165,7 @@ def test_ask_and_conversation_endpoints() -> None:
         if body["state"] == "done":
             break
         time.sleep(0.02)
-    assert (body["answer"], body["model"]) == ("echo: hi", "sonnet")
+    assert (body["answer"], body["model"]) == ("echo: hi", "haiku")  # a short greeting skips the router
     chats = client.get("/api/conversations", headers=AUTH).json()
     assert chats[0]["id"] == task["conversation_id"] and chats[0]["title"] == "hi"
     chat = client.get(f"/api/conversations/{task['conversation_id']}", headers=AUTH).json()

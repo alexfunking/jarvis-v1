@@ -21,7 +21,7 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -31,8 +31,10 @@ from jarvis.brain.tasks import GEMINI, MEMORY_INDEX, RunResult
 
 MODELS: Final = {  # the tool's model names -> agy model ids (`agy models`)
     "pro": "gemini-4-hydrogen-high",
-    "flash": "gemini-3.8-flash-medium",
+    # The fast one. Gemini 3.8 Flash left Antigravity on 1.12.2026; Hydrogen at low effort took its place.
+    "flash": "gemini-4-hydrogen-low",
 }
+UNKNOWN_MODEL: Final = "is not recognized as a known model"  # agy's answer when a model id was withdrawn
 DEFAULT_MODEL: Final = "pro"
 TIMEOUT_SECONDS: Final = 600
 MAX_ANSWER_CHARS: Final = 60_000
@@ -115,6 +117,13 @@ class GeminiCli:
         return args
 
     def ask(self, prompt: str, model: str = DEFAULT_MODEL, timeout: int = TIMEOUT_SECONDS) -> GeminiAnswer:
+        answer = self._ask_once(prompt, model, timeout)
+        if not answer.ok and UNKNOWN_MODEL in answer.text and model != DEFAULT_MODEL:
+            # Google withdraws model ids now and then; the strong one is the safest stand-in.
+            return self._ask_once(prompt, DEFAULT_MODEL, timeout)
+        return answer
+
+    def _ask_once(self, prompt: str, model: str, timeout: int) -> GeminiAnswer:
         if not self.available():
             return GeminiAnswer("Gemini (Antigravity CLI) is not installed or set up on this computer.", False, model)
         try:
@@ -174,6 +183,26 @@ class GeminiChat:
         answer = self.cli.ask(history_prompt(prompt, memory, turns[-12:]), DEFAULT_MODEL)
         return RunResult(answer.text, answer.ok, input_tokens=answer.input_tokens,
                          output_tokens=answer.output_tokens, model=GEMINI)
+
+
+TRANSCRIBE_PROMPT: Final = (
+    "Transcribe the speech in the audio file {name} in this folder, word for word, in the language it is "
+    "spoken (Hebrew or English). Reply with the transcript only, nothing else. If there is no speech, reply "
+    "with the single word NOSPEECH."
+)
+
+
+def transcriber(settings: Path, folder: Path) -> Callable[[Path], str | None]:
+    """Speech to text for Telegram voice messages, with Gemini reading the audio file (tested: a WAV of an
+    English sentence came back word for word in 11 s). Read-only like every Gemini run here."""
+    cli = GeminiCli(settings, folder)
+
+    def transcribe(audio: Path) -> str | None:
+        answer = cli.ask(TRANSCRIBE_PROMPT.format(name=audio.name), "flash", timeout=180)
+        text = answer.text.strip()
+        return text if answer.ok and text and text != "NOSPEECH" else None
+
+    return transcribe
 
 
 def history_prompt(prompt: str, memory: str, turns: Sequence[tuple[str, str]]) -> str:
