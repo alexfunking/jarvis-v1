@@ -27,6 +27,12 @@ TOOL_NAME: Final = "approve"
 PROMPT_TOOL: Final = f"mcp__{SERVER_NAME}__{TOOL_NAME}"  # what --permission-prompt-tool names
 PROPOSE_TOOL_NAME: Final = "propose_mcp"  # asks the user to enable one of Jarvis's MCP servers (mcps.py)
 PROPOSE_TOOL: Final = f"mcp__{SERVER_NAME}__{PROPOSE_TOOL_NAME}"
+# Routines (routines.py): Jarvis sets, lists and cancels them without an approval; what they do later still asks.
+SCHEDULE_TOOL_NAME: Final = "schedule"
+LIST_ROUTINES_TOOL_NAME: Final = "list_routines"
+CANCEL_ROUTINE_TOOL_NAME: Final = "cancel_routine"
+ROUTINE_TOOLS: Final = tuple(f"mcp__{SERVER_NAME}__{name}" for name in (
+    SCHEDULE_TOOL_NAME, LIST_ROUTINES_TOOL_NAME, CANCEL_ROUTINE_TOOL_NAME))
 APPROVAL_TIMEOUT_SECONDS: Final = 5 * 60
 MAX_DETAIL_CHARS: Final = 4000
 KEEP: Final = 30

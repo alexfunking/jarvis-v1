@@ -129,7 +129,8 @@ def test_memory_goes_in_front_of_the_first_request_only(tmp_path: Path) -> None:
 
     @dataclass(frozen=True)
     class Recording(tasks.ClaudeCode):
-        def _run(self, args: Sequence[str], stdin: str, timeout: int) -> tasks.RunResult:
+        def _run(self, args: Sequence[str], stdin: str, timeout: int, stream: bool = False,
+                 connectors: bool = False) -> tasks.RunResult:
             seen.append(stdin)
             return tasks.RunResult("ok", True)
 

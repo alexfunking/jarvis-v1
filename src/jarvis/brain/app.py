@@ -15,6 +15,8 @@ imported chats are reviewed the same way. Another sends the daily brief of mail 
 
 from __future__ import annotations
 
+import base64
+import binascii
 import secrets
 import sys
 import threading
@@ -30,9 +32,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from jarvis.brain import approvals, brief, inbox, mcps, skills, status, sync, tasks, team
+from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
+                          watchdog)
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain import daily as daily_mod
+from jarvis.brain import routines as routines_mod
+from jarvis.brain import workspace as workspace_mod
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
 from jarvis.brain.local import OllamaChat
@@ -40,6 +45,7 @@ from jarvis.brain.pairing import PairCodes
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB_INDEX = ROOT / "web" / "index.html"
+PAGES_DIR = ROOT / "web" / "pages"  # live pages kept in the repo (artifacts.py): the study plan
 
 StatusSource = Callable[[], status.Status]
 InboxSource = Callable[[], list[inbox.InboxItem]]
@@ -87,9 +93,27 @@ def sync_check(result: sync.SyncResult | None) -> status.Check:
     return status.Check("Sync", True, f"{when} · chats in {result.pulled}, out {result.pushed}{jobs}")
 
 
+def usage_check(info: dict[str, object] | None) -> status.Check:
+    """Claude's 5-hour window, from the last run's rate-limit event: "14% · resets 15:30"."""
+    if not info:
+        return status.Check("Claude usage", True, "after the next request")
+    windows = info.get("unifiedWindows")
+    five = windows.get("five_hour") if isinstance(windows, dict) else None
+    used = five.get("utilization") if isinstance(five, dict) else info.get("utilization")
+    resets = info.get("resetsAt")
+    parts = []
+    if isinstance(used, (int, float)):
+        parts.append(f"{round(used * 100)}% of 5 h")
+    if isinstance(resets, (int, float)):
+        parts.append("resets " + time.strftime("%H:%M", time.localtime(resets)))
+    ok = info.get("status") == "allowed" and not (isinstance(used, (int, float)) and used >= 0.9)
+    return status.Check("Claude usage", ok, " · ".join(parts) or str(info.get("status", "?")))
+
+
 def live_status(
     settings: Settings, queue: tasks.TaskQueue | None = None, daily: brief.DailyBrief | None = None,
     sync_client: sync.SyncClient | None = None,
+    usage: Callable[[], dict[str, object] | None] | None = None,
 ) -> StatusSource:
     def sync_checks() -> list[status.Check]:
         return [sync_check(sync_client.last)] if sync_client is not None else []
@@ -104,7 +128,8 @@ def live_status(
         log = status.read_text(settings.jobfinder_dir / "data" / "logs" / "daily.log")
         return status.Status(
             checks=[
-                status.Check("Desktop (Brain)", True, "online"),
+                status.Check(f"{settings.origin.capitalize()} (Brain)", True, "online"),
+                *([usage_check(usage())] if usage is not None else []),
                 status.tailscale_check(),
                 status.service_check("SSH", "sshd"),
                 status.ollama_check(),
@@ -135,6 +160,21 @@ def _open_jobs(jobfinder_dir: Path) -> int | None:
 class AskRequest(BaseModel):
     prompt: str
     conversation_id: str | None = None
+    attachments: list[str] = Field(default_factory=list, max_length=10)  # ids from POST /api/uploads
+
+
+class ArtifactData(BaseModel):
+    data: dict[str, object]
+
+
+class WorkspaceCommand(BaseModel):
+    command: str = Field(max_length=600)
+    conversation_id: str | None = None
+
+
+class UploadRequest(BaseModel):
+    name: str = Field(max_length=200)
+    data: str = Field(max_length=uploads.MAX_BYTES * 4 // 3 + 8)  # base64
 
 
 class ImportedTurn(BaseModel):
@@ -166,6 +206,17 @@ class ApprovalAsk(BaseModel):
 
 class ApprovalAnswer(BaseModel):
     approve: bool
+
+
+class RoutineCall(BaseModel):
+    """From the schedule, list_routines and cancel_routine tools (approve_mcp.py)."""
+    action: str = Field(pattern=r"^(add|list|cancel)$")
+    kind: str = Field(default="", max_length=10)
+    text: str = Field(default="", max_length=routines_mod.MAX_TEXT)
+    time: str = Field(default="", max_length=5)
+    days: str = Field(default="", max_length=60)
+    date: str = Field(default="", max_length=10)
+    id: str = Field(default="", max_length=20)
 
 
 class McpProposal(BaseModel):
@@ -201,11 +252,14 @@ def create_app(
     artifacts_dir: Path | None = None,
     daily_tasks: daily_mod.DailyCoordinator | None = None,
     mcp_registry: mcps.McpRegistry | None = None,
+    routine_store: routines_mod.RoutineStore | None = None,
+    uploads_dir: Path | None = None,
+    vault_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
         # Lets the backup page on the laptop call this Brain; every /api route still needs the token.
-        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST", "DELETE"],
+        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST", "PUT", "DELETE"],
                            allow_headers=["Authorization", "Content-Type"])
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -296,10 +350,28 @@ def create_app(
         problem = tasks.prompt_problem(prompt)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
-        task = task_queue.submit(prompt, request.conversation_id)
+        files = []
+        for upload_id in request.attachments:
+            found = uploads.resolve(uploads_dir, upload_id) if uploads_dir is not None else None
+            if found is None:
+                raise HTTPException(status_code=400, detail="an attached file is gone; attach it again")
+            files.append(found)
+        task = task_queue.submit(prompt + uploads.attach_note(files), request.conversation_id)
         if task is None:
             raise HTTPException(status_code=404, detail="no such conversation")
         return task.to_json()
+
+    @app.post("/api/uploads", dependencies=[Depends(require_token)])
+    def upload(request: UploadRequest) -> dict[str, object]:
+        """A file for the next request (the HUD sends it base64); answers the id to attach it with."""
+        if uploads_dir is None:
+            raise HTTPException(status_code=404, detail="uploads are off on this Brain")
+        try:
+            data = base64.b64decode(request.data.split(",", 1)[-1], validate=True)
+            path = uploads.save(uploads_dir, request.name, data)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail=str(exc) or "not a valid file") from exc
+        return {"id": path.name, "name": request.name, "bytes": len(data)}
 
     @app.get("/api/conversations", dependencies=[Depends(require_token)])
     def list_conversations() -> list[dict[str, object]]:
@@ -322,7 +394,22 @@ def create_app(
         conversation = task_queue.conversations.get(conversation_id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="no such conversation")
-        return conversation.to_json()
+        found = task_queue.workspaces.get(conversation_id) if task_queue.workspaces is not None else None
+        return {**conversation.to_json(), "workspace": found.describe() if found is not None else ""}
+
+    @app.post("/api/workspace", dependencies=[Depends(require_token)])
+    def workspace_command(request: WorkspaceCommand) -> dict[str, object]:
+        """/folder, /trust, /untrust for a chat (a new one when none is given)."""
+        if task_queue.workspaces is None or not workspace_mod.is_command(request.command):
+            raise HTTPException(status_code=400, detail="working folders are off here, or that is not /folder, /trust "
+                                                        "or /untrust")
+        cid = request.conversation_id
+        if cid is None:
+            cid = task_queue.conversations.create("Folder: " + request.command.partition(" ")[2][-60:]).id
+        elif task_queue.conversations.get(cid) is None:
+            raise HTTPException(status_code=404, detail="no such conversation")
+        reply = task_queue.workspaces.command(cid, request.command)
+        return {"conversation_id": cid, "text": reply or ""}
 
     @app.delete("/api/conversations/{conversation_id}", dependencies=[Depends(require_token)])
     def delete_conversation(conversation_id: str) -> dict[str, bool]:
@@ -333,6 +420,13 @@ def create_app(
     @app.get("/api/tasks/{task_id}", dependencies=[Depends(require_token)])
     def get_task(task_id: str) -> dict[str, object]:
         task = task_queue.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        return task.to_json()
+
+    @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_token)])
+    def cancel_task(task_id: str) -> dict[str, object]:
+        task = task_queue.cancel(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="no such task")
         return task.to_json()
@@ -365,6 +459,35 @@ def create_app(
         if decided is None:
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
+
+    # Routines (routines.py): Jarvis sets them through his tools (approval secret); the user sees and cancels them.
+    @app.post("/api/routines/tool", dependencies=[Depends(require_approval_secret)])
+    def routine_tool(request: RoutineCall) -> dict[str, str]:
+        if routine_store is None:
+            return {"text": "Routines are off on this Brain."}
+        if request.action == "list":
+            return {"text": routines_mod.listing(routine_store.active())}
+        if request.action == "cancel":
+            cancelled = routine_store.cancel(request.id.strip())
+            return {"text": f"Cancelled: {cancelled.describe()}" if cancelled else f"No routine {request.id!r}."}
+        checked = routines_mod.check(request.kind.strip().lower(), request.text, request.time.strip(),
+                                     request.days, request.date.strip(), datetime.now().date())
+        if isinstance(checked, str):
+            return {"text": f"Not scheduled: {checked}."}
+        added = routine_store.add(request.kind.strip().lower(), request.text, request.time.strip(), *checked)
+        if isinstance(added, str):
+            return {"text": f"Not scheduled: {added}."}
+        return {"text": f"Scheduled {added.describe()}. It reaches the user on Telegram."}
+
+    @app.get("/api/routines", dependencies=[Depends(require_token)])
+    def list_routines() -> list[dict[str, object]]:
+        return [] if routine_store is None else [r.to_json() for r in routine_store.active()]
+
+    @app.delete("/api/routines/{routine_id}", dependencies=[Depends(require_token)])
+    def cancel_routine(routine_id: str) -> dict[str, bool]:
+        if routine_store is None or routine_store.cancel(routine_id) is None:
+            raise HTTPException(status_code=404, detail="no such routine")
+        return {"cancelled": True}
 
     # Jarvis's own MCP servers (mcps.py). The propose tool asks with the approval secret and waits while the user
     # reads the code; only the user's APPROVE (with the token, or a press on Telegram) enables a server.
@@ -422,15 +545,33 @@ def create_app(
     # Artifacts: the page fetches one with the token and shows it in a sandboxed frame (no access to the page).
     @app.get("/api/artifacts", dependencies=[Depends(require_token)])
     def list_artifacts() -> list[dict[str, object]]:
-        return [] if artifacts_dir is None else [a.to_json() for a in artifact_store.list_artifacts(artifacts_dir)]
+        if artifacts_dir is None:
+            return []
+        return [a.to_json() for a in artifact_store.list_artifacts(artifacts_dir, PAGES_DIR)]
+
+    def find_artifact(name: str) -> tuple[artifact_store.Artifact, str]:
+        found = None if artifacts_dir is None else artifact_store.read_artifact(artifacts_dir, name, PAGES_DIR)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such artifact")
+        return found
 
     @app.get("/api/artifacts/{name}", dependencies=[Depends(require_token)])
     def get_artifact(name: str) -> dict[str, object]:
-        found = None if artifacts_dir is None else artifact_store.read_artifact(artifacts_dir, name)
-        if found is None:
-            raise HTTPException(status_code=404, detail="no such artifact")
-        artifact, content = found
-        return {**artifact.to_json(), "content": content}
+        artifact, content = find_artifact(name)
+        return {**artifact.to_json(), "content": artifact_store.with_data(content, vault_dir),
+                "live": artifact_store.data_source(content) is not None}
+
+    @app.put("/api/artifacts/{name}/data", dependencies=[Depends(require_token)])
+    def save_artifact_data(name: str, request: ArtifactData) -> dict[str, bool]:
+        """A live page's change (a tick), sent by the HUD: written to the page's own vault file only."""
+        _, content = find_artifact(name)
+        if vault_dir is None:
+            raise HTTPException(status_code=409, detail="no vault on this Brain")
+        try:
+            artifact_store.save_data(content, vault_dir, request.data)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"saved": True}
 
     return app
 
@@ -468,7 +609,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         artifacts_dir.mkdir(parents=True, exist_ok=True)
     agent = tasks.ClaudeCode(
         workdir=vault or projects,
-        extra_dirs=(projects, chats) if vault else (chats,),
+        extra_dirs=(projects, chats, data / "uploads") if vault else (chats, data / "uploads"),
         instructions=tasks.system_prompt(vault, projects, backup=settings.backup, chats=chats, changes=changes),
         oauth_token=settings.claude_oauth_token,
         memory=memory,
@@ -481,6 +622,8 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         mcp_tools=(gemini_mcp.TOOL,) if use_gemini else (),
         mcp_instructions=gemini_mod.TOOL_INSTRUCTIONS if use_gemini else "",
         gemini_route=use_gemini,
+        connectors=settings.connectors,
+        live=tuple(artifact_store.live_pages(PAGES_DIR)) if vault is not None and not settings.backup else (),
         # Jarvis's own MCP servers from the vault, in the version approved on this computer (not on the backup).
         mcps=mcps.McpRegistry(vault / mcps.MCPS_DIR, data) if vault is not None and not settings.backup else None,
         mcps_config=data / "mcp-run.json",
@@ -494,7 +637,9 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats,
                                                      origin=settings.origin),  # each computer reviews its own chats
                             log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir,
-                            gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None)
+                            gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None,
+                            hold=limits.ClaudeHold(),
+                            workspaces=None if settings.backup else workspace_mod.Workspaces(data / "workspaces.json"))
     return queue, agent
 
 
@@ -552,6 +697,35 @@ def _brief_forever(daily: brief.DailyBrief, at: tuple[int, int], lock: threading
             lock.release()
 
 
+def _alert_sender(settings: Settings) -> watchdog.Send:
+    """Alerts go to Jarvis's own bot, else job-finder's; with neither they only reach the log."""
+    if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
+        from jarvis.brain.telegram_channel import BotApi
+
+        api, chat = BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id
+
+        def to_jarvis_bot(text: str) -> None:
+            api.send(chat, text)
+
+        return to_jarvis_bot
+    if settings.telegram_token and settings.telegram_chat_id:
+        from jobfinder.http import UrllibPoster
+        from jobfinder.telegram import TelegramBot
+
+        bot = TelegramBot(settings.telegram_token, UrllibPoster(timeout_s=30.0))
+        job_chat = settings.telegram_chat_id
+
+        def to_jobfinder_bot(text: str) -> None:
+            bot.send_message(job_chat, text)
+
+        return to_jobfinder_bot
+
+    def log_only(text: str) -> None:
+        print(f"alert (no Telegram set up): {text}", file=sys.stderr)
+
+    return log_only
+
+
 def _serve_forever(app: FastAPI, host: str, port: int) -> None:
     """One more listener for the same app. At logon the Tailscale address may not exist yet, so a failed
     bind is tried again every EXTRA_HOST_RETRY_SECONDS while the main listener already serves."""
@@ -584,34 +758,68 @@ def main() -> int:
         return 2
     approval_secret = secrets.token_urlsafe(32) if settings.changes else ""
     queue, agent = _task_queue(settings, approval_secret)
+    uploads_dir = settings.data_dir / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    uploads.clean(uploads_dir)
     if not settings.backup and settings.vault_dir is not None:
         threading.Thread(target=_review_forever, args=(queue,), daemon=True).start()
     daily = _daily_brief(settings, queue, agent)
     # Sync with the other computer: its own listener on the Tailscale address, its own token (sync.py).
     sync_client = None
     markers = daily_mod.DailyMarkers(settings.data_dir / "daily.json", settings.origin)
+    routine_store = None if settings.backup else routines_mod.RoutineStore(settings.data_dir / "routines.json",
+                                                                          settings.origin)
     if settings.sync:
         jobs = sync.JobFinderData.at(settings.jobfinder_dir) if (settings.jobfinder_dir / "pyproject.toml").exists() \
             else None
         sync_app = sync.build_sync_app(queue.conversations, settings.sync_token, settings.origin, jobs, markers,
-                                       queue.run_log)
+                                       queue.run_log, routine_store)
         threading.Thread(target=_serve_forever, args=(sync_app, settings.sync_host, settings.sync_port),
                          daemon=True).start()
         sync_client = sync.SyncClient(settings.peer_url, settings.sync_token, settings.origin, queue.conversations,
                                       settings.data_dir / "sync-state.json", jobs=jobs, markers=markers,
-                                      runs=queue.run_log)
+                                      runs=queue.run_log, routines=routine_store)
         threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
     tasks_today = daily_mod.DailyCoordinator(markers, sync_client)
     approval_store = approvals.ApprovalStore() if approval_secret else None
+
+    def listen() -> bool:
+        """This computer reads Telegram: the desktop always, the laptop while the desktop is unreachable."""
+        if settings.origin == "desktop" or sync_client is None:
+            return True
+        return sync_client.last is not None and not sync_client.last.reachable
+
+    # The watchdog (R2): alerts on Telegram, a check every 5 minutes, and the usage limit and login events.
+    to_telegram = _alert_sender(settings)
+    alerts = watchdog.Alerts(to_telegram, settings.data_dir / "watchdog.json")
+    queue.notify = alerts.event
+
+    def background_done(task: tasks.Task) -> None:
+        """A /bg request finished: its answer to Telegram, in pieces under the limit."""
+        from jarvis.brain.telegram_channel import chunks
+
+        head = "✅ Done in the background" if task.state == "done" else "⚠️ The background job failed"
+        for piece in chunks(f"{head}: {task.prompt[:80]}\n\n{task.answer}"):
+            to_telegram(piece)
+
+    queue.on_finished = background_done
+    # Routines (stage P): each due occurrence claimed across both computers, then sent or run.
+    if routine_store is not None:
+        scheduler = routines_mod.Scheduler(routine_store, tasks_today, to_telegram,
+                                           lambda text: routines_mod.run_and_wait(queue, text))
+        threading.Thread(target=scheduler.forever, daemon=True).start()
+    jobfinder_here = (settings.jobfinder_dir / ".env").is_file() and not settings.backup
+    dog = watchdog.Watchdog(
+        alerts, last_sync=lambda: sync_client.last if sync_client is not None else None,
+        daily_ok_today=(lambda: any(m.ok is True for m in markers.today("jobfinder", daily_mod.local_day())))
+        if jobfinder_here else None,
+        speaks=listen)
+    threading.Thread(target=dog.forever, daemon=True).start()
+    if settings.autoupdate and not settings.backup:
+        threading.Thread(target=updater.Updater(ROOT, queue.request_lock, alerts).forever, daemon=True).start()
     # Telegram (stage T): the desktop reads Jarvis's bot; the laptop only while the desktop is unreachable.
     if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
         from jarvis.brain.telegram_channel import BotApi, TelegramChannel
-
-        def listen() -> bool:
-            if settings.origin == "desktop" or sync_client is None:
-                return True
-            return sync_client.last is not None and not sync_client.last.reachable
-
         from jarvis.brain import gemini as gemini_mod
 
         voice_dir = settings.data_dir / "voice"
@@ -619,11 +827,12 @@ def main() -> int:
                 if settings.gemini and gemini_mod.find_agy() else None)
         channel = TelegramChannel(BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id, queue,
                                   settings.data_dir / "telegram.json", approval_store, listen,
-                                  transcriber=hear, voice_dir=voice_dir, mcps=agent.mcps)
+                                  transcriber=hear, voice_dir=voice_dir, mcps=agent.mcps,
+                                  routines=routine_store, uploads_dir=uploads_dir, workspaces=queue.workspaces)
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily, sync_client),
+        live_status(settings, queue, daily, sync_client, usage=lambda: agent.rate_limit),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
         (lambda key, name: False) if settings.backup else lambda key, name: inbox.answer(settings.jobfinder_dir, key, name),
         queue,
@@ -637,6 +846,9 @@ def main() -> int:
         artifacts_dir=artifact_folder(settings),
         daily_tasks=tasks_today,
         mcp_registry=agent.mcps,
+        routine_store=routine_store,
+        uploads_dir=uploads_dir,
+        vault_dir=settings.vault_dir,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),

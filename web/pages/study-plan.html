@@ -1,0 +1,174 @@
+<!doctype html><html lang="he"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>תוכנית למידה סמסטר א'</title>
+<!-- A live page (artifacts.py): the Brain puts the vault file named in data-source into jarvis-data when it
+     serves the page, and a tick goes back through the HUD (postMessage) to that file. -->
+<style>body{margin:0;font:14px system-ui,sans-serif}</style>
+<style id="page-style">
+/* Layout: a single RTL column — summary strip, then weeks as a timeline; each deadline is a row with a 10-cell stress gauge. */
+:root{
+  --bg:#f3f4f7; --surface:#ffffff; --ink:#1b2233; --muted:#5d6577; --line:#dfe2ea; --accent:#2f4fd6;
+  --s-low:#2e9e6a; --s-mid:#d9a21b; --s-high:#e0662b; --s-max:#cf2e3a; --cell-off:#e6e8ef;
+  --display:system-ui,sans-serif; --body:system-ui,sans-serif; --mono:ui-monospace,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#12151d; --surface:#1b1f2a; --ink:#e8ebf3; --muted:#9aa2b5; --line:#2c3242; --accent:#8ea4ff;
+  --s-low:#4cc28c; --s-mid:#f0bd3d; --s-high:#ff8a4f; --s-max:#ff5c68; --cell-off:#2a2f3d; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#12151d; --surface:#1b1f2a; --ink:#e8ebf3; --muted:#9aa2b5; --line:#2c3242; --accent:#8ea4ff;
+  --s-low:#4cc28c; --s-mid:#f0bd3d; --s-high:#ff8a4f; --s-max:#ff5c68; --cell-off:#2a2f3d; color-scheme:dark}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.55}
+.wrap{direction:rtl;max-width:880px;margin:0 auto;padding-block:28px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+h1{font-family:var(--display);font-weight:400;font-size:clamp(26px,5vw,36px);line-height:1.15;margin:0;text-wrap:balance}
+h2{font-family:var(--display);font-weight:400;font-size:20px;margin:0}
+.sub{color:var(--muted);margin:6px 0 0;max-width:62ch}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:2px}
+.stat b{font-family:var(--mono);font-size:24px;font-weight:500}
+.stat span{color:var(--muted);font-size:13px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;color:var(--muted);font-size:13px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-inline-end:6px;vertical-align:-1px}
+.controls{display:flex;flex-wrap:wrap;gap:8px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:5px 12px;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip:focus-visible,.check:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.week{display:flex;flex-direction:column;gap:10px}
+.week-h{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.week-h small{color:var(--muted)}
+.focus{color:var(--muted);font-size:14px;margin:0}
+.item{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;align-items:start}
+.item.done{opacity:.55}
+.item.done .title{text-decoration:line-through}
+.check{width:20px;height:20px;margin-top:3px;accent-color:var(--accent);cursor:pointer}
+.main{min-width:0;display:flex;flex-direction:column;gap:2px}
+.title{font-weight:700}
+.meta{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:4px 12px}
+.meta .soon{color:var(--s-max);font-weight:700}
+.why{font-size:13px;color:var(--muted)}
+.gauge{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.cells{display:flex;gap:2px;direction:ltr}
+.cells i{width:7px;height:16px;border-radius:2px;background:var(--cell-off)}
+.score{font-family:var(--mono);font-size:13px}
+details{grid-column:2 / 4;font-size:14px}
+summary{cursor:pointer;color:var(--accent);font-size:13px;width:max-content}
+.topics{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.topics li{font-size:13px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 8px}
+.sec{font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 0;letter-spacing:.02em}
+.tasks{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.tasks label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
+.tasks input{margin-top:4px;accent-color:var(--accent)}
+.tasks .t-done span{text-decoration:line-through;color:var(--muted)}
+.save{color:var(--muted);font-size:12px;min-height:1.2em}
+.badge{font-size:11px;font-weight:700;letter-spacing:.04em;border-radius:4px;padding:1px 6px;border:1px solid var(--line);color:var(--muted)}
+.badge.lec{color:var(--accent);border-color:var(--accent)}
+.rhythm{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.rhythm-scroll{overflow-x:auto}
+.rhythm table{border-collapse:collapse;width:100%;font-size:14px}
+.rhythm td{padding:6px 0;border-top:1px solid var(--line);vertical-align:top}
+.rhythm td+td{padding-inline-start:14px}
+.rhythm tr:first-child td{border-top:0}
+.rhythm .when{white-space:nowrap;color:var(--muted)}
+@media (max-width:520px){.item{grid-template-columns:auto 1fr}.gauge{grid-column:2;align-items:flex-start;flex-direction:row;gap:8px}details{grid-column:1 / 3}}
+.mat{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.mat details{grid-column:auto}
+.mat ul{list-style:none;margin:6px 0 4px;padding:0;display:flex;flex-direction:column;gap:3px;font-size:13px}
+.mat a{color:var(--accent);text-decoration:none}.mat a:hover{text-decoration:underline}
+.mat .low{color:var(--muted);font-size:12px}
+@media (prefers-reduced-motion:no-preference){.item{transition:opacity .2s}}
+</style></head><body>
+<div class="wrap" id="app" aria-live="polite"></div>
+<script type="application/json" id="jarvis-data" data-source="01_University/Study Plan - Semester A.json"></script>
+<script id="page-script">
+(function(){
+  "use strict";
+  var dataEl=document.getElementById("jarvis-data");
+  var state=JSON.parse(dataEl.textContent||"{}");
+  if(!state.items){document.getElementById("app").textContent="The study plan data was not found in the vault.";return;}
+  var filter="open";
+  var saveTimer=null, saveMsg="";
+  var app=document.getElementById("app");
+
+  function mergeSaved(saved){
+    var byId={};saved.items.forEach(function(it){byId[it.id]=it;});
+    state.items.forEach(function(it){var s=byId[it.id];if(!s)return;it.done=!!s.done;
+      it.tasks.forEach(function(t,i){if(s.tasks&&s.tasks[i]&&s.tasks[i].t===t.t)t.done=!!s.tasks[i].done;});});
+  }
+  function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
+  function dueDate(it){return it.due?new Date(it.due+":00+02:00"):null;}
+  function daysLeft(it){var d=dueDate(it);if(!d)return null;return Math.ceil((d-Date.now())/86400000);}
+  function stressColor(n){return n>=9?"var(--s-max)":n>=7?"var(--s-high)":n>=4?"var(--s-mid)":"var(--s-low)";}
+  function fmtDue(it){var d=dueDate(it);if(!d)return "ללא דדליין";
+    var p=new Intl.DateTimeFormat("he-IL",{timeZone:"Asia/Jerusalem",weekday:"short",day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"});return p.format(d);}
+  function gauge(n){var h="";for(var i=1;i<=10;i++){h+='<i style="'+(i<=n?"background:"+stressColor(n):"")+'"></i>';}return h;}
+
+  function render(){
+    var open=state.items.filter(function(i){return !i.done;});
+    var next7=open.filter(function(i){var d=daysLeft(i);return d!==null&&d<=7&&d>=0;});
+    var hot=open.filter(function(i){return i.stress>=7;}).length;
+    var lecOpen=open.filter(function(i){return i.kind==="lecture";}).length;
+    var totalTasks=0,doneTasks=0;state.items.forEach(function(i){i.tasks.forEach(function(t){totalTasks++;if(t.done||i.done)doneTasks++;});});
+    var peak=next7.reduce(function(m,i){return Math.max(m,i.stress);},0);
+    var h='';
+    h+='<header><h1>תוכנית למידה — סמסטר א\' תשפ"ז</h1><p class="sub">כל המטלות וההרצאות שצריך להשלים, לפי שבועות. מטלות מקבלות ציון לחץ מ-1 עד 10. הרצאות מקבלות ציון דחיפות, לפי איזו מטלה נשענת עליהן ועד כמה אתה מאחור. סמן מה שסיימת. מצב למדה מ-'+esc(state.updated)+'.</p></header>';
+    h+='<section class="stats" aria-label="סיכום">'+
+      '<div class="stat"><b class="num">'+next7.length+'</b><span>דדליינים ויעדים ב-7 הימים הקרובים</span></div>'+
+      '<div class="stat"><b class="num" style="color:'+(peak?stressColor(peak):"inherit")+'">'+(peak||"—")+'</b><span>הלחץ הגבוה השבוע</span></div>'+
+      '<div class="stat"><b class="num">'+hot+'</b><span>פריטים פתוחים ב-7 ומעלה</span></div>'+
+      '<div class="stat"><b class="num">'+lecOpen+'</b><span>חבילות הרצאות להשלים</span></div>'+
+      '<div class="stat"><b class="num">'+doneTasks+'/'+totalTasks+'</b><span>משימות למידה שסומנו</span></div></section>';
+    h+='<div class="legend"><span><i style="background:var(--s-low)"></i>1–3 רגוע</span><span><i style="background:var(--s-mid)"></i>4–6 לתכנן</span><span><i style="background:var(--s-high)"></i>7–8 להתחיל עכשיו</span><span><i style="background:var(--s-max)"></i>9–10 דחוף</span></div>';
+    h+='<section class="rhythm" aria-label="קצב שבועי"><h2>הקצב השבועי, כדי להישאר מעודכן</h2><div class="rhythm-scroll"><table><tbody>'+(state.rhythm||[]).map(function(r){return '<tr><td><b>'+esc(r.course)+'</b></td><td class="when">'+esc(r.when)+'</td><td>'+esc(r.rule)+'</td></tr>';}).join("")+'</tbody></table></div></section>';
+    if(state.materials){var M=state.materials;h+='<section class="mat" aria-label="חומרי לימוד"><h2>חומרי הלימוד מהלמדה</h2><p class="focus">טקסט מכל המצגות, הקבצים, המטלות וההודעות, כפי שנסרקו ב-'+esc(M.scanned)+'. בלי הקלטות ובלי תמונות מהשקפים. <a href="'+esc(M.index)+'" target="_blank" rel="noopener">אינדקס מלא</a></p>'+M.courses.map(function(c){return '<details><summary>'+esc(c.name)+' (<span class="num">'+c.items.length+'</span> קבצים'+(c.videos?', '+c.videos+' הקלטות לא כלולות':'')+')</summary><ul>'+c.items.map(function(i){return '<li>'+esc(i.n)+(i.low?' <span class="low">(בעיקר תמונות או כתב יד)</span>':'')+'</li>';}).join('')+'</ul></details>';}).join('')+'</section>';}
+    h+='<div class="controls" role="group" aria-label="סינון">'+chip("open","פתוחים")+chip("lecture","רק הרצאות")+chip("task","רק מטלות")+chip("hot","רק 7+")+chip("all","הכל")+'</div>';
+    h+='<p class="save" id="save-status">'+esc(saveMsg)+'</p>';
+    state.weeks.forEach(function(w){
+      var items=state.items.filter(function(i){return i.week===w.id;}).filter(function(i){
+        if(filter==="open")return !i.done; if(filter==="hot")return !i.done&&i.stress>=7; if(filter==="lecture"||filter==="task")return !i.done&&i.kind===filter; return true;});
+      if(!items.length)return;
+      items.sort(function(a,b){var da=dueDate(a),db=dueDate(b);if(da&&db)return da-db;return b.stress-a.stress;});
+      h+='<section class="week"><div class="week-h"><h2>'+esc(w.label)+'</h2><small class="num">'+items.length+' פריטים</small></div><p class="focus">'+esc(w.focus)+'</p>';
+      items.forEach(function(it){h+=itemHtml(it);});
+      h+='</section>';
+    });
+    app.innerHTML=h;
+  }
+  function chip(id,label){return '<button type="button" class="chip" data-filter="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>';}
+  function itemHtml(it){
+    var d=daysLeft(it);var left="";
+    if(d!==null){left=d<0?'<span>עבר</span>':d===0?'<span class="soon">היום</span>':'<span class="'+(d<=3?"soon":"")+'">עוד <span class="num">'+d+'</span> ימים</span>';}
+    var td=it.tasks.filter(function(t){return t.done;}).length;
+    var tasks='<ul class="tasks">'+it.tasks.map(function(t,i){var tid="t-"+it.id+"-"+i;
+      return '<li class="'+(t.done?"t-done":"")+'"><label for="'+tid+'"><input type="checkbox" id="'+tid+'" data-item="'+it.id+'" data-task="'+i+'"'+(t.done?" checked":"")+'><span>'+esc(t.t)+'</span></label></li>';}).join("")+'</ul>';
+    return '<article class="item'+(it.done?" done":"")+'">'+
+      '<input type="checkbox" class="check" id="i-'+it.id+'" data-item="'+it.id+'" aria-label="סיימתי: '+esc(it.title)+'"'+(it.done?" checked":"")+'>'+
+      '<div class="main"><label class="title" for="i-'+it.id+'">'+esc(it.title)+'</label>'+
+      '<div class="meta"><span class="badge'+(it.kind==="lecture"?" lec":"")+'">'+(it.kind==="lecture"?"הרצאות":"מטלה")+'</span><span>'+esc(it.course)+'</span><span>'+(it.kind==="lecture"&&it.due?"יעד: ":"")+esc(fmtDue(it))+'</span>'+left+'</div>'+
+      (it.why?'<div class="why">'+esc(it.why)+'</div>':'')+'</div>'+
+      '<div class="gauge" aria-label="'+(it.kind==="lecture"?"דחיפות":"לחץ")+' '+it.stress+' מתוך 10"><div class="cells">'+gauge(it.stress)+'</div><span class="score" style="color:'+stressColor(it.stress)+'">'+(it.kind==="lecture"?"דחיפות":"לחץ")+' '+it.stress+'/10</span></div>'+
+      '<details><summary>'+(it.topics?'נושאים ומשימות':'מה ללמוד')+' (<span class="num">'+td+'/'+it.tasks.length+'</span>)</summary>'+(it.topics?'<p class="sec">מה החומר מכסה</p><ul class="topics">'+it.topics.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul><p class="sec">מה לעשות</p>':'')+tasks+'</details></article>';
+  }
+
+  app.addEventListener("click",function(e){var b=e.target.closest("[data-filter]");if(!b)return;filter=b.getAttribute("data-filter");render();});
+  app.addEventListener("change",function(e){
+    var el=e.target;if(!el.matches("input[data-item]"))return;
+    var it=state.items.find(function(i){return i.id===el.getAttribute("data-item");});if(!it)return;
+    var openIds=[].slice.call(app.querySelectorAll("details[open]")).map(function(d){var c=d.closest(".item").querySelector(".check");return c&&c.id;});
+    if(el.hasAttribute("data-task")){it.tasks[+el.getAttribute("data-task")].done=el.checked;}else{it.done=el.checked;}
+    scheduleSave();render();
+    openIds.forEach(function(id){var c=id&&document.getElementById(id);if(c){var d=c.closest(".item").querySelector("details");if(d)d.open=true;}});
+  });
+
+  // Saved by the HUD into the vault file (PUT /api/artifacts/<name>/data); the page has no token of its own.
+  function scheduleSave(){
+    saveMsg="שומר…";setStatus();
+    clearTimeout(saveTimer);saveTimer=setTimeout(function(){parent.postMessage({type:"jarvis:save-data",data:state},"*");},800);
+  }
+  function setStatus(){var s=document.getElementById("save-status");if(s)s.textContent=saveMsg;}
+  window.addEventListener("message",function(e){
+    var m=e.data||{};if(m.type!=="jarvis:saved")return;
+    saveMsg=m.ok?"נשמר ב-vault.":"השמירה נכשלה: "+(m.error||"");setStatus();
+  });
+  render();
+  setInterval(render,600000);
+})();
+</script>
+</body></html>

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from pathlib import Path
 
 from test_ask import FakeAgent, run
@@ -85,7 +87,8 @@ def test_the_review_run_writes_memory_and_keeps_no_session() -> None:
     seen: list[list[str]] = []
 
     class Recording(tasks.ClaudeCode):
-        def _run(self, args: object, stdin: str, timeout: int) -> tasks.RunResult:
+        def _run(self, args: Sequence[str], stdin: str, timeout: int, stream: bool = False,
+                 connectors: bool = False) -> tasks.RunResult:
             assert isinstance(args, list)
             seen.append(args)
             return tasks.RunResult("Memory: nothing", True)

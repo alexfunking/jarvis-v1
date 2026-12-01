@@ -28,16 +28,22 @@ from typing import Final
 
 import httpx
 
+from jarvis.brain import uploads
 from jarvis.brain.approvals import PENDING, ApprovalStore
 from jarvis.brain.mcps import McpRegistry, summary_lines
+from jarvis.brain.routines import RoutineStore
+from jarvis.brain.workspace import Workspaces
+from jarvis.brain.workspace import is_command as is_workspace_command
 from jarvis.brain.tasks import TaskQueue, prompt_problem
 
 POLL_SECONDS: Final = 25  # Telegram's long poll
 CHUNK: Final = 3900  # under Telegram's 4096-character message limit
-TASK_WAIT_SECONDS: Final = 21 * 60
+TASK_WAIT_SECONDS: Final = 70 * 60  # longer than any run (60 min for /bg), so every answer comes back
 APPROVAL_CHECK_SECONDS: Final = 2.0
 NOT_LISTENING_SECONDS: Final = 3.0
-ACK_SECONDS: Final = 8.0  # a request still running after this gets a short "On it…"
+ACK_SECONDS: Final = 4.0  # a request still running after this gets a progress message
+EDIT_SECONDS: Final = 3.0  # the progress message is edited at most this often (Telegram's rate limits)
+PROGRESS_CHARS: Final = 3000
 MAX_VOICE_BYTES: Final = 10_000_000  # Telegram's voice notes are small; this is minutes of speech
 MAX_VOICE_SECONDS: Final = 5 * 60
 
@@ -45,7 +51,10 @@ Transcriber = Callable[[Path], "str | None"]  # an audio file -> the words, or N
 HELP: Final = (
     "I'm Jarvis. Write to me as you would in the HUD; /new starts a new chat. "
     "/opus, /sonnet, /haiku, /gemini or /team at the start choose who answers. "
-    "When I want to change something you get APPROVE and REJECT buttons here. /mcps lists the tools I made."
+    "When I want to change something you get APPROVE and REJECT buttons here. /bg at the start runs a long job "
+    "and messages you when it's done. Ask me to remind you or do something at a time; /routines lists them. "
+    "/folder <path> sets this chat's working folder and /trust lets me change things in it without asking; "
+    "/stop stops what I'm doing. /mcps lists the tools I made."
 )
 
 
@@ -89,6 +98,9 @@ class BotApi:
     def edit_text(self, chat_id: str, message_id: int, text: str) -> None:
         self.call("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text})
 
+    def delete(self, chat_id: str, message_id: int) -> None:
+        self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         self.call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
 
@@ -110,6 +122,15 @@ class BotApi:
         if response.status_code != 200 or len(response.content) > max_bytes:
             raise TelegramError(response.status_code, "download failed")
         return response.content
+
+
+def progress_text(partial: str, steps: tuple[str, ...]) -> str:
+    """What the progress message shows while a request runs: the last tool used and the answer so far."""
+    lines = ["⏳ Working…" + (f" · {steps[-1][:80]}" if steps else "")]
+    if partial.strip():
+        lines += ["", partial[-PROGRESS_CHARS:] + " ▍"]
+    lines += ["", "/stop to stop"]
+    return "\n".join(lines)
 
 
 def chunks(text: str, size: int = CHUNK) -> list[str]:
@@ -147,8 +168,12 @@ class TelegramChannel:
                  approvals: ApprovalStore | None = None, should_listen: Callable[[], bool] = lambda: True,
                  sleep: Callable[[float], None] = time.sleep, background: bool = True,
                  transcriber: Transcriber | None = None, voice_dir: Path | None = None,
-                 mcps: McpRegistry | None = None) -> None:
+                 mcps: McpRegistry | None = None, routines: RoutineStore | None = None,
+                 uploads_dir: Path | None = None, workspaces: Workspaces | None = None) -> None:
+        self._workspaces = workspaces
+        self._uploads = uploads_dir
         self._mcps = mcps
+        self._routines = routines
         self._transcriber = transcriber
         self._voice_dir = voice_dir
         self._api = api
@@ -186,8 +211,22 @@ class TelegramChannel:
                 return  # someone else: ignored, and nothing about it is logged
             text = message.get("text")
             voice = message.get("voice") or message.get("audio")
+            photos, document = message.get("photo"), message.get("document")
             if isinstance(text, str):
                 self._on_text(text.strip())
+            elif isinstance(document, Mapping) or (isinstance(photos, list) and photos):
+                caption = str(message.get("caption") or "").strip()
+                if isinstance(document, Mapping):
+                    item = (str(document.get("file_id", "")), str(document.get("file_name") or "document"),
+                            document.get("file_size"))
+                else:  # Telegram sends a photo in several sizes; the last is the largest
+                    last = photos[-1] if isinstance(photos, list) else None
+                    largest = last if isinstance(last, Mapping) else {}
+                    item = (str(largest.get("file_id", "")), "photo.jpg", largest.get("file_size"))
+                if self._background:
+                    threading.Thread(target=self._on_file, args=(*item, caption), daemon=True).start()
+                else:
+                    self._on_file(*item, caption)
             elif isinstance(voice, Mapping):
                 if self._background:
                     threading.Thread(target=self._on_voice, args=(dict(voice),), daemon=True).start()
@@ -222,9 +261,56 @@ class TelegramChannel:
         self._api.send(self._chat, f"🎤 I heard: {heard.strip()}")
         self._on_text(heard.strip())
 
+    def _on_file(self, file_id: str, name: str, size: object, caption: str) -> None:
+        """A photo or a document: saved like an upload from the HUD, then the caption (or a default) as the
+        request, with the file attached."""
+        if self._uploads is None:
+            self._api.send(self._chat, "I can't take files on this computer.")
+            return
+        if isinstance(size, int) and size > uploads.MAX_BYTES:
+            self._api.send(self._chat, f"That file is over {uploads.MAX_BYTES // 1_000_000} MB; Telegram won't give "
+                                       "it to me. Put it in the vault or a folder and tell me where.")
+            return
+        try:
+            self._quietly(lambda: self._api.typing(self._chat))
+            path = uploads.save(self._uploads, name, self._api.download(file_id, uploads.MAX_BYTES))
+        except (TelegramError, ValueError, OSError):
+            self._api.send(self._chat, "I couldn't download that file; please send it again.")
+            return
+        request = caption or "Look at the attached file and tell me briefly what it is and what I might want from it."
+        problem = prompt_problem(request)
+        if problem:
+            self._api.send(self._chat, f"I can't send that: {problem}.")
+            return
+        self._ask(request + uploads.attach_note([path]))
+
     def _on_text(self, text: str) -> None:
         if text in ("/start", "/help"):
             self._api.send(self._chat, HELP)
+            return
+        if self._workspaces is not None and is_workspace_command(text):
+            with self._lock:
+                conversation = self._state.conversation_id
+                if not conversation or self._queue.conversations.get(conversation) is None:
+                    conversation = self._queue.conversations.create("Folder: " + text.partition(" ")[2][-60:]).id
+                    self._state.conversation_id = conversation
+                    self._state.save(self._state_path)
+            self._api.send(self._chat, self._workspaces.command(conversation, text) or "?")
+            return
+        if text == "/stop":
+            with self._lock:
+                conversation = self._state.conversation_id
+            running = self._queue.running(conversation) if conversation else []
+            for task in running:
+                self._queue.cancel(task.id)
+            self._api.send(self._chat, "Stopped." if running else "Nothing is running in this chat.")
+            return
+        if text == "/routines":
+            active = self._routines.active() if self._routines is not None else []
+            if not active:
+                self._api.send(self._chat, "No routines. Ask me, like: remind me every Sunday at 9 to plan the week.")
+            for routine in active:
+                self._api.send(self._chat, routine.describe(), [("CANCEL", f"rt:{routine.id}")])
             return
         if text == "/mcps":
             lines = summary_lines(self._mcps.infos()) if self._mcps is not None else ["MCP servers are off here."]
@@ -256,28 +342,40 @@ class TelegramChannel:
         with self._lock:
             self._state.conversation_id = task.conversation_id
             self._state.save(self._state_path)
+        if task.background:  # /bg: the queue sends the answer when it is done (TaskQueue.on_finished)
+            self._api.send(self._chat, "On it in the background; I'll message you here when it's done.")
+            if not self._background:
+                self._queue.run(task.id)
+            return
         if not self._background:
             self._queue.run(task.id)
         started = time.monotonic()
         deadline = started + TASK_WAIT_SECONDS
-        last_typing = 0.0
-        acknowledged = False
+        last_typing = last_edit = 0.0
+        progress_id = 0  # the message that shows the answer as it is written, edited every few seconds
+        shown = ""
         while True:
             current = self._queue.get(task.id)
-            if current is None or current.state in ("done", "failed") or time.monotonic() > deadline:
+            if current is None or current.state in ("done", "failed", "cancelled") or time.monotonic() > deadline:
                 break
-            if not acknowledged and time.monotonic() - started > ACK_SECONDS:
-                # "typing…" alone feels like nothing is happening on a longer request.
-                self._quietly(lambda: self._api.send(self._chat, "On it…"))
-                acknowledged = True
-            if time.monotonic() - last_typing > 4.5:
+            now = time.monotonic()
+            if now - started > ACK_SECONDS and now - last_edit > EDIT_SECONDS:
+                text = progress_text(current.partial, current.steps)
+                if not progress_id:
+                    progress_id = self._send_quietly(text)
+                elif text != shown:
+                    self._quietly(lambda: self._api.edit_text(self._chat, progress_id, text))
+                shown, last_edit = text, now
+            if now - last_typing > 4.5:
                 self._quietly(lambda: self._api.typing(self._chat))
-                last_typing = time.monotonic()
+                last_typing = now
             self._sleep(1.0)
+        if progress_id:
+            self._quietly(lambda: self._api.delete(self._chat, progress_id))
         if current is None:
             return
-        if current.state not in ("done", "failed"):
-            self._api.send(self._chat, "Still working after 21 minutes; I'll leave it there.")
+        if current.state not in ("done", "failed", "cancelled"):
+            self._api.send(self._chat, "Still working after 70 minutes; the answer will be in the HUD.")
             return
         answer = current.answer or "Done."
         if current.artifacts:
@@ -311,6 +409,14 @@ class TelegramChannel:
         if not isinstance(sender, Mapping) or str(sender.get("id")) != self._chat:
             return  # only the user's presses count (a private chat's id is the user's id)
         parts = data.split(":")
+        if len(parts) == 2 and parts[0] == "rt" and self._routines is not None:
+            cancelled = self._routines.cancel(parts[1])
+            self._quietly(lambda: self._api.answer_callback(callback_id, "Cancelled." if cancelled else "Gone."))
+            message = callback.get("message")
+            message_id = message.get("message_id") if isinstance(message, Mapping) else None
+            if cancelled is not None and isinstance(message_id, int):
+                self._quietly(lambda: self._api.edit_text(self._chat, message_id, f"Cancelled: {cancelled.text}"))
+            return
         if len(parts) != 3 or parts[0] != "ap" or self._approvals is None:
             self._quietly(lambda: self._api.answer_callback(callback_id))
             return
@@ -345,6 +451,12 @@ class TelegramChannel:
             if self._should_listen():
                 self._quietly(self.push_approvals)
             self._sleep(APPROVAL_CHECK_SECONDS)
+
+    def _send_quietly(self, text: str) -> int:
+        try:
+            return self._api.send(self._chat, text)
+        except TelegramError:
+            return 0
 
     @staticmethod
     def _quietly(action: Callable[[], object]) -> None:

@@ -146,7 +146,8 @@ def test_the_artifact_api(tmp_path: Path) -> None:
     assert client.get("/api/artifacts").status_code == 401
     assert client.get("/api/artifacts/plan.md").status_code == 401
     listed = client.get("/api/artifacts", headers=AUTH).json()
-    assert [a["name"] for a in listed] == ["plan.md"] and listed[0]["title"] == "Plan"
+    # Jarvis's own first, then the live pages kept in the repo (web/pages)
+    assert [a["name"] for a in listed] == ["plan.md", "study-plan.html"] and listed[0]["title"] == "Plan"
     got = client.get("/api/artifacts/plan.md", headers=AUTH).json()
     assert got["content"] == "# Plan\n- one" and got["kind"] == "markdown"
     assert client.get("/api/artifacts/nope.md", headers=AUTH).status_code == 404

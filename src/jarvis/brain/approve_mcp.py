@@ -19,7 +19,8 @@ from typing import Any
 import httpx
 from mcp.server import MCPServer
 
-from jarvis.brain.approvals import APPROVAL_TIMEOUT_SECONDS, PROPOSE_TOOL_NAME, SERVER_NAME, TOOL_NAME, deny
+from jarvis.brain.approvals import (APPROVAL_TIMEOUT_SECONDS, CANCEL_ROUTINE_TOOL_NAME, LIST_ROUTINES_TOOL_NAME,
+                                    PROPOSE_TOOL_NAME, SCHEDULE_TOOL_NAME, SERVER_NAME, TOOL_NAME, deny)
 
 
 def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
@@ -43,14 +44,13 @@ def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
     return deny("The Jarvis interface could not be asked for approval, so this change was not made.")
 
 
-def propose(url: str, secret: str, name: str, client: httpx.Client | None = None) -> str:
-    """Ask the Brain to show the user an MCP server folder and enable it on APPROVE; the outcome as text."""
-    if not url or not secret:
-        return "MCP servers cannot be proposed here: changes are off on this computer."
+def ask_brain(url: str, secret: str, payload: Mapping[str, object], timeout: float, failed: str,
+              client: httpx.Client | None = None) -> str:
+    """POST to a Brain route behind the approval secret; its `text` answer, or `failed`."""
     own = client is None
-    http = client or httpx.Client(timeout=APPROVAL_TIMEOUT_SECONDS + 90)
+    http = client or httpx.Client(timeout=timeout)
     try:
-        response = http.post(url, json={"name": name}, headers={"Authorization": f"Bearer {secret}"})
+        response = http.post(url, json=dict(payload), headers={"Authorization": f"Bearer {secret}"})
         answer = response.json() if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError):
         answer = None
@@ -58,14 +58,31 @@ def propose(url: str, secret: str, name: str, client: httpx.Client | None = None
         if own:
             http.close()
     text = answer.get("text") if isinstance(answer, dict) else None
-    if isinstance(text, str):
-        return text
-    return "The Jarvis Brain could not be asked, so the server was not enabled."
+    return text if isinstance(text, str) else failed
+
+
+def propose(url: str, secret: str, name: str, client: httpx.Client | None = None) -> str:
+    """Ask the Brain to show the user an MCP server folder and enable it on APPROVE; the outcome as text."""
+    if not url or not secret:
+        return "MCP servers cannot be proposed here: changes are off on this computer."
+    return ask_brain(url, secret, {"name": name}, APPROVAL_TIMEOUT_SECONDS + 90,
+                     "The Jarvis Brain could not be asked, so the server was not enabled.", client)
+
+
+def routines_call(url: str, secret: str, payload: Mapping[str, object], client: httpx.Client | None = None) -> str:
+    if not url or not secret:
+        return "Routines cannot be set here: changes are off on this computer."
+    return ask_brain(url, secret, payload, 30, "The Jarvis Brain could not be asked; nothing was scheduled.",
+                     client)
+
+
+def brain_route(approval_url: str, route: str) -> str:
+    """Another route on the same Brain as the approval route."""
+    return approval_url.rsplit("/api/", 1)[0] + route
 
 
 def propose_url(approval_url: str) -> str:
-    """The propose route next to the approval route on the same Brain."""
-    return approval_url.rsplit("/api/", 1)[0] + "/api/mcps/propose"
+    return brain_route(approval_url, "/api/mcps/propose")
 
 
 def write_config(path: Path, url: str, secret: str, python: str,
@@ -77,7 +94,8 @@ def write_config(path: Path, url: str, secret: str, python: str,
         servers[SERVER_NAME] = {
             "command": python, "args": ["-m", "jarvis.brain.approve_mcp"],
             "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret,
-                    "JARVIS_MCP_PROPOSE_URL": propose_url(url)},
+                    "JARVIS_MCP_PROPOSE_URL": propose_url(url),
+                    "JARVIS_ROUTINES_URL": brain_route(url, "/api/routines/tool")},
         }
     servers.update(extra or {})
     config = {"mcpServers": servers}
@@ -104,6 +122,27 @@ def build_server() -> MCPServer:
         """Show the user one of your MCP server folders (02_Projects/Jarvis/MCPs/<name>) and, if they approve,
         enable it from the next request on. Returns what happened and which tools started."""
         return propose(proposal_url, secret, name)
+
+    routines_url = os.environ.get("JARVIS_ROUTINES_URL", "")
+
+    @server.tool(name=SCHEDULE_TOOL_NAME, structured_output=False)
+    def schedule(kind: str, text: str, time: str, days: str = "", date: str = "") -> str:
+        """Schedule something for the user at a set local time. kind: "remind" sends `text` to the user's
+        Telegram as it is; "task" runs `text` as a request to you then and sends your answer. time: HH:MM, 24-hour.
+        Repeating: days as comma-separated mon, tue, wed, thu, fri, sat, sun, or "daily". Once: date YYYY-MM-DD
+        instead (work it out from today's date). Write `text` so it makes sense on its own when it fires."""
+        return routines_call(routines_url, secret, {"action": "add", "kind": kind, "text": text, "time": time,
+                                                    "days": days, "date": date})
+
+    @server.tool(name=LIST_ROUTINES_TOOL_NAME, structured_output=False)
+    def list_routines() -> str:
+        """The user's routines: id, when and what."""
+        return routines_call(routines_url, secret, {"action": "list"})
+
+    @server.tool(name=CANCEL_ROUTINE_TOOL_NAME, structured_output=False)
+    def cancel_routine(id: str) -> str:
+        """Cancel one routine by its id (from list_routines)."""
+        return routines_call(routines_url, secret, {"action": "cancel", "id": id})
 
     return server
 

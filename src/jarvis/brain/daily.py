@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 TASKS: Final = ("jobfinder", "brief")
+ROUTINE_PREFIX: Final = "routine:"  # one occurrence of a routine (routines.py) is claimed like a daily task
 CLAIM_STALE_SECONDS: Final = 3 * 60 * 60
 
 
@@ -93,13 +94,14 @@ class DailyMarkers:
 
     def blocker(self, day: str, task: str, asking: str) -> Marker | None:
         """The marker that stops `asking` from running the task: an ok run by anyone, or a live claim by the
-        other computer. None when the task may run."""
+        other computer. None when the task may run. A routine's occurrence runs at most once: any marker for it,
+        by either computer and failed or not, blocks it (a reminder sent twice is worse than one missed)."""
         now = self._clock()
         with self._lock:
             for marker in self._items.values():
                 if marker.day != day or marker.task != task:
                     continue
-                if marker.ok is True:
+                if marker.ok is True or task.startswith(ROUTINE_PREFIX):
                     return marker
                 live = marker.finished_at is None and now - marker.claimed_at < CLAIM_STALE_SECONDS
                 if live and marker.origin != asking:
@@ -185,10 +187,11 @@ class DailyCoordinator:
         self._peer = peer
         self._today = today
 
-    def claim(self, task: str) -> ClaimResult:
-        if task not in TASKS:
+    def claim(self, task: str, day: str | None = None) -> ClaimResult:
+        """`day` defaults to today; a routine's occurrence (routines.py, `routine:<id>@HH:MM`) may be yesterday's."""
+        if task not in TASKS and not task.startswith(ROUTINE_PREFIX):
             raise ValueError(f"unknown daily task {task!r}")
-        day = self._today()
+        day = day or self._today()
         if (held := self.markers.blocker(day, task, self.markers.origin)) is not None:
             return ClaimResult(False, _why(held))
         if self._peer is not None:
@@ -200,8 +203,8 @@ class DailyCoordinator:
         self.markers.claim(day, task)
         return ClaimResult(True, "claimed")
 
-    def done(self, task: str, ok: bool) -> Marker | None:
-        marker = self.markers.finish(self._today(), task, ok)
+    def done(self, task: str, ok: bool, day: str | None = None) -> Marker | None:
+        marker = self.markers.finish(day or self._today(), task, ok)
         if self._peer is not None:  # tell the other computer soon, not in five minutes
             threading.Thread(target=self._peer.sync_once, daemon=True).start()
         return marker

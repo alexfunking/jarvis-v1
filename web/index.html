@@ -159,6 +159,16 @@
   .msg .katex { color: var(--text); text-shadow: none; font-size: 1.08em; }
   .msg .katex-display { margin: 8px 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0;
                         unicode-bidi: isolate; direction: ltr; }
+  .msg.folder { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); }
+  .command .attach { padding: 4px 8px; }
+  .command .attached { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+  .command .attached:empty { display: none; }
+  .command .chip { font-size: 11px; padding: 2px 8px; unicode-bidi: plaintext; }
+  /* A request being answered: the step in use, the answer so far, and STOP. */
+  .msg.live .step { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); unicode-bidi: plaintext; }
+  .msg.live .partial { white-space: pre-wrap; unicode-bidi: plaintext; margin-top: 4px; }
+  .msg.live .partial:empty { display: none; }
+  .msg.live .stop { margin-top: 6px; font-size: 11px; padding: 2px 8px; }
   /* A change Jarvis wants to make: nothing happens until the user approves it here. */
   .approval { border: 1px solid var(--amber); border-left-width: 3px; background: rgba(40, 20, 4, 0.85);
               padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -301,8 +311,11 @@
       <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat">✕</button>
     </div>
-    <input id="input" placeholder="Ask Jarvis…  (Ctrl+Space to speak · /opus /sonnet /haiku /local /gemini /team)" aria-label="Ask Jarvis" dir="auto">
+    <button class="btn attach" type="button" id="attach" title="Attach files (or paste / drop them)" aria-label="Attach files">📎</button>
+    <input type="file" id="files" multiple hidden>
+    <input id="input" placeholder="Ask Jarvis…  (Ctrl+Space to speak · /bg /opus /sonnet /haiku /local /gemini /team)" aria-label="Ask Jarvis" dir="auto">
     <button class="btn send" type="submit">SEND</button>
+    <div class="attached" id="attached"></div>
   </form>
 </div>
 
@@ -736,10 +749,20 @@
     const body = a.kind === "svg" ? a.content : `<pre dir="auto">${escapeHtml(a.content)}</pre>`;
     return `<!doctype html><meta charset="utf-8"><style>${style}</style>${body}`;
   }
+  let openName = "";  // the artifact in the viewer; a live page may save its data through us
+  window.addEventListener("message", async (e) => {
+    const m = e.data || {};
+    if (e.source !== viewerFrame.contentWindow || m.type !== "jarvis:save-data" || !openName) return;
+    let reply = { type: "jarvis:saved", ok: true };
+    try { await api("/api/artifacts/" + encodeURIComponent(openName) + "/data", { data: m.data }, "PUT"); }
+    catch (err) { reply = { type: "jarvis:saved", ok: false, error: err.message }; }
+    viewerFrame.contentWindow?.postMessage(reply, "*");
+  });
   async function openArtifact(name) {
     try {
       const a = await api("/api/artifacts/" + encodeURIComponent(name));
       document.getElementById("viewer-title").textContent = a.title;
+      openName = a.live ? a.name : "";
       viewerFrame.srcdoc = asDocument(a);
       viewer.classList.add("open");
     } catch (err) {
@@ -811,6 +834,7 @@
     if (!id) return;
     try {
       const chat = await api("/api/conversations/" + id);
+      if (chat.workspace) say("ai folder", chat.workspace);
       for (const m of chat.messages) {
         if (m.role === "user") say("me", m.text);
         else addArtifactButtons(say(m.ok ? "ai" : "ai warn", m.text, metaOf(m.model, m.seconds, m.team)), m.artifacts);
@@ -863,23 +887,50 @@
     }
   }
 
-  async function ask(text, spoken = false) {
+  async function ask(text, spoken = false, files = []) {
     pending++;
     window.jarvisState("thinking");
     const chatAtStart = currentChat;
     let reply, meta = "", failed = false, made = [];
+    // A live bubble: the answer as it is written, the tool in use, and STOP. It becomes the answer at the end.
+    const live = el("div", "msg ai live");
+    const liveStep = el("div", "step", "Thinking…");
+    const liveText = el("div", "partial", "");
+    const stop = el("button", "btn stop", "STOP");
+    stop.type = "button";
+    live.append(liveStep, liveText, stop);
+    let task = null;
+    stop.addEventListener("click", async () => {
+      stop.disabled = true;
+      if (task) { try { await api("/api/tasks/" + task.id + "/cancel", {}); } catch {} }
+    });
+    log.appendChild(live);
+    log.scrollTop = log.scrollHeight;
     try {
-      let task = await api("/api/tasks", { prompt: text, conversation_id: chatAtStart || null });
+      if (files.length) liveStep.textContent = "Uploading " + files.length + " file" + (files.length > 1 ? "s" : "") + "…";
+      const attachments = files.length ? await uploadAll(files) : [];
+      task = await api("/api/tasks", { prompt: text, conversation_id: chatAtStart || null, attachments });
       if (!chatAtStart) { rememberChat(task.conversation_id); loadChats().catch(() => {}); }
-      const deadline = Date.now() + 21 * 60 * 1000;  // a run with changes may wait for approvals
+      if (task.background) liveStep.textContent = "In the background: I'll message you on Telegram when it's done.";
+      const deadline = Date.now() + 70 * 60 * 1000;  // /bg runs up to an hour
       while ((task.state === "queued" || task.state === "running") && Date.now() < deadline) {
-        await sleep(1500);
+        await sleep(1000);
         task = await api("/api/tasks/" + task.id);
+        if (task.state === "queued") liveStep.textContent = "Waiting for a free slot or for this chat's last request…";
+        else if (task.state === "running") {
+          const steps = task.steps || [];
+          liveStep.textContent = steps.length ? "⏳ " + steps[steps.length - 1] : "⏳ Writing…";
+          if (task.partial && liveText.textContent !== task.partial) {
+            const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+            liveText.textContent = task.partial;
+            if (atBottom) log.scrollTop = log.scrollHeight;
+          }
+        }
         await pollApprovals();
       }
       await pollApprovals();
       failed = task.state !== "done";
-      reply = task.state === "queued" || task.state === "running" ? "Still working after 21 minutes; I stopped waiting." : task.answer;
+      reply = task.state === "queued" || task.state === "running" ? "Still working after 70 minutes; I stopped waiting here." : task.answer;
       meta = metaOf(task.model, task.seconds, task.team);
       made = task.artifacts || [];
       if (currentChat !== task.conversation_id) reply = null;  // the user moved to another chat meanwhile
@@ -887,6 +938,7 @@
       failed = true;
       reply = err.message === "unauthorized" ? "Unlock first, then ask again." : `I couldn't do that (${err.message}).`;
     }
+    live.remove();
     pending--;
     window.jarvisState("speaking");
     if (reply !== null) addArtifactButtons(say(failed ? "ai warn" : "ai", reply, meta), made);
@@ -1024,16 +1076,74 @@
   }
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
 
+  // Files for the next request: picked, pasted or dropped. Each is uploaded when sent, then attached by its id.
+  const attachedBox = document.getElementById("attached");
+  const fileInput = document.getElementById("files");
+  let attached = [];
+  function showAttached() {
+    attachedBox.replaceChildren(...attached.map((f, i) => {
+      const chip = el("button", "btn chip", "✕ " + f.name);
+      chip.type = "button";
+      chip.title = "Remove";
+      chip.addEventListener("click", () => { attached.splice(i, 1); showAttached(); });
+      return chip;
+    }));
+  }
+  function addFiles(list) {
+    for (const f of list) {
+      if (f.size > 20e6) { say("ai warn", `${f.name} is over 20 MB; put it in a folder and tell me where.`); continue; }
+      attached.push(f);
+    }
+    showAttached();
+  }
+  document.getElementById("attach").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => { addFiles(fileInput.files); fileInput.value = ""; });
+  input.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+  document.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
+  document.addEventListener("drop", (e) => {
+    if (!e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    addFiles(e.dataTransfer.files);
+  });
+  const readAsDataUrl = (f) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error("could not read " + f.name));
+    r.readAsDataURL(f);
+  });
+  async function uploadAll(files) {
+    const ids = [];
+    for (const f of files) ids.push((await api("/api/uploads", { name: f.name, data: await readAsDataUrl(f) })).id);
+    return ids;
+  }
+
   document.getElementById("command").addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = input.value.trim();
-    if (!text) return;
+    let text = input.value.trim();
+    const files = attached;
+    if (!text && !files.length) return;
+    if (/^\/(folder|trust|untrust)\b/i.test(text)) {  // this chat's working folder, set on the Brain
+      input.value = "";
+      window.jarvisChat(true);
+      say("me", text);
+      api("/api/workspace", { command: text, conversation_id: currentChat || null }).then(r => {
+        if (!currentChat) { rememberChat(r.conversation_id); loadChats().catch(() => {}); }
+        say("ai", r.text);
+      }).catch(err => say("ai warn", `I couldn't do that (${err.message}).`));
+      return;
+    }
+    if (!text) text = "Look at the attached file and tell me briefly what it is and what I might want from it.";
     const spoken = heardByVoice;
     heardByVoice = false;
     input.value = "";
+    attached = [];
+    showAttached();
     window.jarvisChat(true);
-    say("me", text);
-    ask(text, spoken);
+    say("me", files.length ? `${text}\n📎 ${files.map(f => f.name).join(", ")}` : text);
+    ask(text, spoken, files);
   });
   input.addEventListener("input", () => { heardByVoice = false; });  // edited by hand: a typed request
   chatSelect.addEventListener("change", () => openChat(chatSelect.value));

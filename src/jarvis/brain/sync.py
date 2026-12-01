@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from jarvis.brain.conversations import ConversationStore
 from jarvis.brain.daily import DailyMarkers
+from jarvis.brain.routines import RoutineStore
 from jarvis.brain.runlog import RunLog
 
 VERSION: Final = 1
@@ -62,6 +63,8 @@ class SyncState:
     daily_push: float = 0.0
     runs_pull: int = 0  # how many of the peer's own run log lines were pulled
     runs_push: int = 0  # how many of this computer's own lines were sent
+    routines_pull: float = 0.0
+    routines_push: float = 0.0
 
     @classmethod
     def load(cls, path: Path) -> SyncState:
@@ -71,7 +74,8 @@ class SyncState:
                        {str(k): str(v) for k, v in dict(data.get("jobs_pull", {})).items()},
                        {str(k): str(v) for k, v in dict(data.get("jobs_push", {})).items()},
                        float(data.get("daily_pull", 0.0)), float(data.get("daily_push", 0.0)),
-                       int(data.get("runs_pull", 0)), int(data.get("runs_push", 0)))
+                       int(data.get("runs_pull", 0)), int(data.get("runs_push", 0)),
+                       float(data.get("routines_pull", 0.0)), float(data.get("routines_push", 0.0)))
         except (OSError, ValueError, AttributeError, TypeError):
             return cls()
 
@@ -93,6 +97,11 @@ class RunsBody(BaseModel):
 class MarkersBody(BaseModel):
     origin: str = Field(max_length=20)
     markers: list[dict[str, object]] = Field(max_length=1000)
+
+
+class RoutinesBody(BaseModel):
+    origin: str = Field(max_length=20)
+    routines: list[dict[str, object]] = Field(max_length=1000)
 
 
 class ClaimBody(BaseModel):
@@ -144,7 +153,8 @@ class JobFinderData:
 
 
 def build_sync_app(store: ConversationStore, token: str, origin: str, jobs: JobFinderData | None = None,
-                   markers: DailyMarkers | None = None, runs: RunLog | None = None) -> FastAPI:
+                   markers: DailyMarkers | None = None, runs: RunLog | None = None,
+                   routines: RoutineStore | None = None) -> FastAPI:
     """The sync listener's app: only /sync/v1, every route behind the sync token."""
     app = FastAPI(title="Jarvis sync", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -211,6 +221,22 @@ def build_sync_app(store: ConversationStore, token: str, origin: str, jobs: JobF
         daily().claim(body.day, body.task, origin=body.origin)
         return {"granted": True, "holder": body.origin, "done": False}
 
+    def routine_store() -> RoutineStore:
+        if routines is None:
+            raise HTTPException(status_code=404, detail="no routines here")
+        return routines
+
+    @app.get("/sync/v1/routines", dependencies=[Depends(require_sync_token)])
+    def routine_changes(since: float = 0.0) -> dict[str, object]:
+        records, cursor = routine_store().changes_since(since)
+        return {"origin": origin, "cursor": cursor, "routines": records}
+
+    @app.post("/sync/v1/routines", dependencies=[Depends(require_sync_token)])
+    def receive_routines(body: RoutinesBody) -> dict[str, int]:
+        if body.origin == origin:
+            raise HTTPException(status_code=409, detail="a computer does not sync with itself")
+        return {"merged": routine_store().apply_remote(body.routines)}
+
     def job_collection(collection: str) -> JobFinderData:
         if jobs is None or collection not in jobs.collections():
             raise HTTPException(status_code=404, detail="no such collection")
@@ -236,7 +262,8 @@ class SyncClient:
     def __init__(self, peer_url: str, token: str, origin: str, store: ConversationStore, state_path: Path,
                  http: httpx.Client | None = None, clock: Callable[[], float] = time.time,
                  jobs: JobFinderData | None = None, markers: DailyMarkers | None = None,
-                 runs: RunLog | None = None) -> None:
+                 runs: RunLog | None = None, routines: RoutineStore | None = None) -> None:
+        self._routines = routines
         self._jobs = jobs
         self._markers = markers
         self._runs = runs
@@ -278,6 +305,8 @@ class SyncClient:
                 self._sync_markers(state)
             if self._runs is not None:
                 self._sync_runs(state)
+            if self._routines is not None:
+                self._sync_routines(state)
             jobs_in, jobs_out = self._sync_jobs(state) if self._jobs is not None else (0, 0)
         except (httpx.HTTPError, ValueError, TypeError, OSError) as exc:
             self.last = SyncResult(now, reachable=True, ok=False, reason=_reason(exc))
@@ -302,6 +331,24 @@ class SyncClient:
             self._json(self._http.post(f"{self._peer}/sync/v1/daily", headers=self._headers, timeout=REQUEST_SECONDS,
                                        json={"origin": self._origin, "markers": mine}))
         state.daily_push = after
+        state.save(self._state_path)
+
+    def _sync_routines(self, state: SyncState) -> None:
+        assert self._routines is not None
+        response = self._http.get(f"{self._peer}/sync/v1/routines", params={"since": state.routines_pull},
+                                  headers=self._headers, timeout=REQUEST_SECONDS)
+        if response.status_code == 404:
+            return  # the peer has no routines yet
+        page = self._json(response)
+        records = page.get("routines")
+        self._routines.apply_remote(records if isinstance(records, list) else [])
+        cursor = page.get("cursor")
+        state.routines_pull = float(cursor) if isinstance(cursor, (int, float)) else state.routines_pull
+        mine, after = self._routines.changes_since(state.routines_push)
+        if mine:
+            self._json(self._http.post(f"{self._peer}/sync/v1/routines", headers=self._headers,
+                                       timeout=REQUEST_SECONDS, json={"origin": self._origin, "routines": mine}))
+        state.routines_push = after
         state.save(self._state_path)
 
     def _sync_runs(self, state: SyncState) -> None:

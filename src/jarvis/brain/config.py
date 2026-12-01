@@ -73,6 +73,10 @@ class Settings:
     # Jarvis's own Telegram bot (telegram_channel.py), separate from job-finder's; it answers this chat only.
     jarvis_telegram_token: str = ""
     jarvis_telegram_chat_id: str = ""
+    # Self-update from the branch this checkout follows (updater.py); JARVIS_AUTOUPDATE=0 turns it off.
+    autoupdate: bool = True
+    # The claude.ai connectors (connectors.py): chat requests use the CLI's own sign-in. JARVIS_CONNECTORS=0 off.
+    connectors: bool = True
 
     @property
     def sync(self) -> bool:
@@ -158,6 +162,9 @@ class Settings:
             changes=role == "desktop" and (get("JARVIS_CHANGES") or "1").lower() not in ("0", "off", "false", "no"),
             gemini=(get("JARVIS_GEMINI") or "1").lower() not in ("0", "off", "false", "no"),
             web=(get("JARVIS_WEB") or "1").lower() not in ("0", "off", "false", "no"),
+            autoupdate=(get("JARVIS_AUTOUPDATE") or "1").lower() not in ("0", "off", "false", "no"),
+            connectors=role != "backup"
+            and (get("JARVIS_CONNECTORS") or "1").lower() not in ("0", "off", "false", "no"),
             origin=origin,
             sync_host=sync_host,
             sync_port=int(sync_port_text),
