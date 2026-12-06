@@ -957,7 +957,18 @@
       const copy = el("button", "btn", "COPY");
       copy.type = "button";
       copy.addEventListener("click", () => copyText(text, copy));
-      tools.append(copy);
+      // 🔊 reads this answer aloud on request, even with spoken answers muted; a second click stops it.
+      const play = el("button", "btn", "🔊 SPEAK");
+      play.type = "button";
+      play.title = "Read this answer aloud";
+      play.addEventListener("click", () => {
+        if (play.dataset.on === "1") { stopSpeaking(); play.dataset.on = ""; play.textContent = "🔊 SPEAK"; return; }
+        document.querySelectorAll('.msg .tools .btn[data-on="1"]').forEach(b => { b.dataset.on = ""; b.textContent = "🔊 SPEAK"; });
+        play.dataset.on = "1";
+        play.textContent = "■ STOP";
+        speakAloud(text, true, () => { play.dataset.on = ""; play.textContent = "🔊 SPEAK"; });
+      });
+      tools.append(copy, play);
     }
     if (cls === "me") {
       const edit = el("button", "btn", "EDIT");
@@ -1533,12 +1544,67 @@
       || mine.find(v => !FEMALE.test(v.name) && natural(v)) || mine.find(v => !FEMALE.test(v.name))
       || mine[0] || null;
   }
-  function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); }
-  function speakAloud(text) {
-    if (!voiceOn || !window.speechSynthesis) return false;
+  // The neural voice (POST /api/speak, tts.py): the answer goes sentence by sentence, each played while the next is
+  // made, so speech starts after one short sentence. Any failure falls back to the browser's own voice.
+  let speakRun = 0;  // a new answer (or Escape) ends the one before
+  let speakAudio = null;
+  function stopSpeaking() {
+    speakRun++;
+    if (speakAudio) { speakAudio.audio.pause(); speakAudio.end(); speakAudio = null; }  // ends the wait on it too
+    if (window.speechSynthesis) speechSynthesis.cancel();
+  }
+  function sentences(plain) {
+    const parts = plain.match(/[^.!?。\n]+[.!?。]*\s*/g) || [plain];
+    const out = [];
+    for (const p of parts) {  // short pieces join the one before, so each request is worth its round trip
+      if (out.length && (out[out.length - 1].length < 60 || p.trim().length < 25)) out[out.length - 1] += p;
+      else out.push(p);
+    }
+    return out.map(s => s.trim()).filter(Boolean);
+  }
+  async function neuralAudio(sentence) {
+    const response = await fetch(base + "/api/speak", { method: "POST",
+      headers: { Authorization: "Bearer " + getToken(), "Content-Type": "application/json" },
+      body: JSON.stringify({ text: sentence }) });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return URL.createObjectURL(await response.blob());
+  }
+  async function speakNeural(plain, run, progress) {
+    const parts = sentences(plain);
+    let next = neuralAudio(parts[0]);
+    for (let i = 0; i < parts.length; i++) {
+      progress.rest = parts.slice(i).join(" ");  // what the old voice would still have to say
+      const url = await next;
+      if (run !== speakRun) { URL.revokeObjectURL(url); return true; }
+      if (i + 1 < parts.length) next = neuralAudio(parts[i + 1]);  // made while this one plays
+      await new Promise((resolve, reject) => {
+        const audio = new Audio(url);
+        speakAudio = { audio, end: resolve };
+        audio.onended = resolve;
+        audio.onerror = () => reject(new Error("could not play"));
+        audio.play().then(() => window.jarvisState("speaking"), reject);
+      }).finally(() => URL.revokeObjectURL(url));
+      if (run !== speakRun) return true;
+    }
+    return true;
+  }
+  function speakAloud(text, force = false, done = null) {
+    if (!voiceOn && !force) return false;
     const plain = spokenText(text);
-    if (!plain) return false;
+    if (!plain) { if (done) done(); return false; }
     stopSpeaking();
+    const run = speakRun;
+    const progress = { rest: plain };
+    speakNeural(plain, run, progress)
+      .catch(() => { if (run === speakRun) speakBrowser(progress.rest); })  // the service failed: the old voice
+      .finally(() => {
+        if (run === speakRun) window.jarvisState(pending ? "thinking" : "idle");
+        if (done) done();
+      });
+    return true;
+  }
+  function speakBrowser(plain) {
+    if (!window.speechSynthesis) return;
     const u = new SpeechSynthesisUtterance(plain);
     const lang = isHebrew(plain) ? "he" : "en";
     const voice = pickVoice(lang);
@@ -1548,7 +1614,6 @@
     u.onstart = () => window.jarvisState("speaking");
     u.onend = u.onerror = () => window.jarvisState(pending ? "thinking" : "idle");
     speechSynthesis.speak(u);
-    return true;
   }
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
 

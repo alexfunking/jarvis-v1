@@ -29,7 +29,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -38,6 +38,7 @@ from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status,
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain import daily as daily_mod
 from jarvis.brain import routines as routines_mod
+from jarvis.brain import tts as tts_mod
 from jarvis.brain import workspace as workspace_mod
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
@@ -183,6 +184,10 @@ class VoiceClip(BaseModel):
     debug: dict[str, object] = Field(default_factory=dict)
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+
+
 class WorkspaceCommand(BaseModel):
     command: str = Field(max_length=600)
     conversation_id: str | None = None
@@ -273,6 +278,7 @@ def create_app(
     vault_dir: Path | None = None,
     transcriber: Callable[[Path], str | None] | None = None,
     voice_dir: Path | None = None,
+    speaker: Callable[[str], bytes] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -406,6 +412,17 @@ def create_app(
         finally:
             path.unlink(missing_ok=True)
         return {"text": (text or "").strip()}
+
+    @app.post("/api/speak", dependencies=[Depends(require_token)])
+    def speak(request: SpeakRequest) -> Response:
+        """A sentence or two as MP3 in Jarvis's neural voice (tts.py); the page falls back to its own voice."""
+        if speaker is None:
+            raise HTTPException(status_code=503, detail="neural voices are off here")
+        try:
+            audio = speaker(request.text)
+        except Exception as exc:  # noqa: BLE001 - the page speaks with its own voice instead
+            raise HTTPException(status_code=502, detail=f"the voice service failed ({type(exc).__name__})") from exc
+        return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/uploads", dependencies=[Depends(require_token)])
     def upload(request: UploadRequest) -> dict[str, object]:
@@ -911,6 +928,7 @@ def main() -> int:
         vault_dir=settings.vault_dir,
         transcriber=hear,
         voice_dir=voice_dir,
+        speaker=tts_mod.edge_speaker(settings.voice_en, settings.voice_he) if settings.tts else None,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),

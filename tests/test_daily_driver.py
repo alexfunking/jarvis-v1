@@ -327,3 +327,26 @@ def test_the_apps_microphone_is_transcribed_by_the_brain(tmp_path: Path) -> None
     no_gemini = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False,
                                       queue))
     assert no_gemini.post("/api/transcribe", json={"data": clip}, headers=AUTH).status_code == 503
+
+
+def test_the_neural_voice_route_and_its_fallback() -> None:
+    from jarvis.brain import tts
+    said: list[str] = []
+
+    def speaker(text: str) -> bytes:
+        said.append(text)
+        if "fail" in text:
+            raise RuntimeError("service down")
+        return b"ID3 fake mp3"
+
+    queue = TaskQueue(EchoAgent(), ConversationStore())
+    client = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False,
+                                   queue, speaker=speaker))
+    ok = client.post("/api/speak", json={"text": "Good afternoon."}, headers=AUTH)
+    assert ok.status_code == 200 and ok.headers["content-type"] == "audio/mpeg" and ok.content == b"ID3 fake mp3"
+    assert client.post("/api/speak", json={"text": "please fail"}, headers=AUTH).status_code == 502
+    assert client.post("/api/speak", json={"text": ""}, headers=AUTH).status_code == 422
+    assert client.post("/api/speak", json={"text": "x"}).status_code == 401
+    off = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False, queue))
+    assert off.post("/api/speak", json={"text": "hi"}, headers=AUTH).status_code == 503
+    assert tts.voice_for("שלום") == tts.DEFAULT_HE and tts.voice_for("hello") == tts.DEFAULT_EN

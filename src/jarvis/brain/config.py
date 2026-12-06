@@ -77,6 +77,10 @@ class Settings:
     autoupdate: bool = True
     # The claude.ai connectors (connectors.py): chat requests use the CLI's own sign-in. JARVIS_CONNECTORS=0 off.
     connectors: bool = True
+    # Spoken answers with neural voices (tts.py); JARVIS_TTS=0 leaves them to the browser's own voices.
+    tts: bool = True
+    voice_en: str = "en-US-AndrewNeural"
+    voice_he: str = "he-IL-AvriNeural"
 
     @property
     def sync(self) -> bool:
@@ -163,6 +167,9 @@ class Settings:
             gemini=(get("JARVIS_GEMINI") or "1").lower() not in ("0", "off", "false", "no"),
             web=(get("JARVIS_WEB") or "1").lower() not in ("0", "off", "false", "no"),
             autoupdate=(get("JARVIS_AUTOUPDATE") or "1").lower() not in ("0", "off", "false", "no"),
+            tts=(get("JARVIS_TTS") or "1").lower() not in ("0", "off", "false", "no"),
+            voice_en=get("JARVIS_VOICE_EN") or "en-US-AndrewNeural",
+            voice_he=get("JARVIS_VOICE_HE") or "he-IL-AvriNeural",
             connectors=role != "backup"
             and (get("JARVIS_CONNECTORS") or "1").lower() not in ("0", "off", "false", "no"),
             origin=origin,
