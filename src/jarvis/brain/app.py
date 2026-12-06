@@ -27,7 +27,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +38,7 @@ from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status,
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain import daily as daily_mod
 from jarvis.brain import routines as routines_mod
+from jarvis.brain import ears as ears_mod
 from jarvis.brain import tts as tts_mod
 from jarvis.brain import workspace as workspace_mod
 from jarvis.brain.config import ConfigError, Settings
@@ -188,6 +189,12 @@ class SpeakRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1500)
 
 
+class EarsCommand(BaseModel):
+    on: bool | None = None  # the ears on or off (kept in data/ears.json)
+    muted: bool | None = None  # the page is speaking: do not wake on Jarvis's own voice
+    follow: bool = False  # an answer was just read aloud: the next question needs no wake word
+
+
 class WorkspaceCommand(BaseModel):
     command: str = Field(max_length=600)
     conversation_id: str | None = None
@@ -279,6 +286,7 @@ def create_app(
     transcriber: Callable[[Path], str | None] | None = None,
     voice_dir: Path | None = None,
     speaker: Callable[[str], bytes] | None = None,
+    ears: ears_mod.Ears | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -423,6 +431,25 @@ def create_app(
         except Exception as exc:  # noqa: BLE001 - the page speaks with its own voice instead
             raise HTTPException(status_code=502, detail=f"the voice service failed ({type(exc).__name__})") from exc
         return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/ears/events", dependencies=[Depends(require_token)])
+    def ears_events(since: int = -1, wait: float = Query(default=0.0, ge=0, le=25)) -> dict[str, object]:
+        """Hands-free voice (ears.py): long-polled by each open window, which keeps the microphone open."""
+        if ears is None:
+            return {"available": False, "on": False, "state": "off", "events": [], "seq": 0}
+        return {"available": True, **ears.poll(since, wait)}
+
+    @app.post("/api/ears", dependencies=[Depends(require_token)])
+    def ears_command(command: EarsCommand) -> dict[str, object]:
+        if ears is None:
+            raise HTTPException(status_code=503, detail="hands-free voice is off here")
+        if command.on is not None:
+            ears.set_on(command.on)
+        if command.muted is not None:
+            ears.mute(command.muted)
+        if command.follow:
+            ears.follow()
+        return {"available": True, "on": ears.on, "state": ears.state}
 
     @app.post("/api/uploads", dependencies=[Depends(require_token)])
     def upload(request: UploadRequest) -> dict[str, object]:
@@ -898,6 +925,10 @@ def main() -> int:
     voice_dir = settings.data_dir / "voice"
     hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
             if settings.gemini and gemini_mod.find_agy() else None)
+    # Hands-free voice: the microphone opens only while a window polls and the ears are on (ears.py).
+    ears = ears_mod.Ears(settings.data_dir, hear) if settings.ears else None
+    if ears is not None:
+        threading.Thread(target=ears.run_forever, daemon=True).start()
     # Telegram (stage T): the desktop reads Jarvis's bot; the laptop only while the desktop is unreachable.
     if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
         from jarvis.brain.telegram_channel import BotApi, TelegramChannel
@@ -929,6 +960,7 @@ def main() -> int:
         transcriber=hear,
         voice_dir=voice_dir,
         speaker=tts_mod.edge_speaker(settings.voice_en, settings.voice_he) if settings.tts else None,
+        ears=ears,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),

@@ -205,6 +205,7 @@
   .voice-controls { display: flex; flex-direction: column; gap: 4px; flex: none; }
   .voice-controls .btn { height: 25px; padding: 0 8px; font-size: 11px; }
   .voice-controls .btn[aria-pressed="false"] { opacity: 0.45; text-decoration: line-through; }
+  .voice-controls #ears.live { box-shadow: 0 0 0 1px currentColor, 0 0 10px currentColor; }
   @media (prefers-reduced-motion: reduce) { .command .ring.listening { animation: none; } }
   .command input {
     flex: 1; height: 54px; background: rgba(20, 10, 2, 0.8); border: 1px solid var(--line);
@@ -386,6 +387,7 @@
     <div class="voice-controls">
       <button class="btn" type="button" id="lang" title="Language you speak in">HE</button>
       <button class="btn" type="button" id="voice" title="Spoken answers when you speak" aria-pressed="true">VOICE</button>
+      <button class="btn" type="button" id="ears" title="Hands-free: say &quot;Hey Jarvis&quot;" aria-pressed="false" hidden>EARS</button>
     </div>
     <div class="chats">
       <select id="chat" aria-label="Conversation"><option value="">New chat</option></select>
@@ -1286,7 +1288,7 @@
     }
     if (made.length) loadArtifacts();
     // Asked by voice: he answers out loud too, and the orb stays "speaking" until he is done.
-    if (spoken && reply && !failed && speakAloud(reply)) return;
+    if (spoken && reply && !failed && speakAloud(reply, false, null, true)) return;
     setTimeout(() => window.jarvisState(pending ? "thinking" : "idle"), 1600);
   }
 
@@ -1588,17 +1590,18 @@
     }
     return true;
   }
-  function speakAloud(text, force = false, done = null) {
+  function speakAloud(text, force = false, done = null, follow = false) {
     if (!voiceOn && !force) return false;
     const plain = spokenText(text);
     if (!plain) { if (done) done(); return false; }
     stopSpeaking();
     const run = speakRun;
     const progress = { rest: plain };
+    earsMute(true);  // the ears must not wake on Jarvis's own voice
     speakNeural(plain, run, progress)
       .catch(() => { if (run === speakRun) speakBrowser(progress.rest); })  // the service failed: the old voice
       .finally(() => {
-        if (run === speakRun) window.jarvisState(pending ? "thinking" : "idle");
+        if (run === speakRun) { window.jarvisState(pending ? "thinking" : "idle"); earsMute(false, follow); }
         if (done) done();
       });
     return true;
@@ -1616,6 +1619,71 @@
     speechSynthesis.speak(u);
   }
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+
+  // ---- Hands-free (ears.py): the Brain hears "Hey Jarvis" on this computer and sends the sentence after it ----
+  // A long poll (the Brain answers when something happens, or after 25 s) keeps the microphone open while this
+  // window is open, even hidden in the tray, where timers slow down but answers still arrive at once.
+  const earsButton = document.getElementById("ears");
+  let earsOn = false, earsSeq = -1, earsHint = null, earsNode = null;
+  function showEars(state) {
+    earsButton.hidden = false;
+    earsButton.setAttribute("aria-pressed", String(earsOn));
+    earsButton.classList.toggle("live", earsOn && state === "waiting");
+    earsButton.title = !earsOn ? "Hands-free is off (click, then say \"Hey Jarvis\")"
+      : state === "waiting" ? "Listening for \"Hey Jarvis\" (click to turn off)"
+      : state === "muted" ? "Hands-free: paused while Jarvis speaks"
+      : state === "off" ? "Hands-free is on, but the microphone did not open (see the Brain's log)"
+      : "Hands-free is on (" + state + ")";
+  }
+  function earsMute(muted, follow = false) {
+    if (!earsOn) return;
+    api("/api/ears", { muted, follow: Boolean(follow) }, "POST", earsNode).catch(() => {});
+  }
+  function dropEarsHint() { if (earsHint) { earsHint.remove(); earsHint = null; } }
+  function earsEvent(e) {
+    if (Date.now() / 1000 - e.at > 20) return;  // from before this window was listening
+    if (e.type === "wake") {
+      stopSpeaking();
+      window.jarvisChat(true);
+      dropEarsHint();
+      earsHint = say("ai folder", e.follow ? "🎤 Go on, I'm listening…" : "🎤 Yes? I'm listening…");
+      window.jarvisState("listening");
+    } else if (e.type === "heard") {
+      dropEarsHint();
+      input.value = e.text;
+      growInput();
+      heardByVoice = true;
+      document.getElementById("command").requestSubmit();
+    } else {
+      const wasFollow = earsHint && earsHint.textContent.startsWith("🎤 Go on");
+      dropEarsHint();
+      if (e.type === "error") say("ai warn", "Hands-free: " + e.message);
+      else if (!wasFollow) say("ai warn", "I didn't catch that. Say \"Hey Jarvis\" and try again.");
+      if (!pending) window.jarvisState("idle");
+    }
+  }
+  async function earsLoop() {
+    for (;;) {
+      try {
+        if (earsNode !== base) { earsNode = base; earsSeq = -1; }  // the desktop or the backup: each has its own
+        const r = await api("/api/ears/events?since=" + earsSeq + "&wait=" + (earsSeq < 0 ? 0 : 25), undefined, "GET", earsNode);
+        if (!r.available) { earsButton.hidden = true; await sleep(60000); continue; }
+        earsOn = r.on;
+        showEars(r.state);
+        if (earsSeq >= 0) r.events.forEach(earsEvent);
+        earsSeq = r.seq;
+        if (!earsOn) await sleep(5000);  // nothing to wait for; a click on EARS turns it on
+      } catch { await sleep(5000); }
+    }
+  }
+  earsButton.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/ears", { on: !earsOn }, "POST", earsNode ?? base);
+      earsOn = r.on;
+      showEars(r.state);
+      if (earsOn) say("ai folder", "Hands-free is on: say \"Hey Jarvis\", then your question. Jarvis listens while this window is open, even in the tray.");
+    } catch (err) { say("ai warn", `Hands-free: ${err.message}`); }
+  });
 
   // Files for the next request: picked, pasted or dropped. Each is uploaded when sent, then attached by its id.
   const attachedBox = document.getElementById("attached");
@@ -1839,6 +1907,7 @@
     await refresh();
     try { await loadChats(); if (currentChat) await openChat(currentChat); } catch {}
   }
+  earsLoop();  // waits out the token gate and the Brain's start on its own
 
   if (!getToken()) gate.classList.add("open");
   else start();

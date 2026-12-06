@@ -81,6 +81,8 @@ class Settings:
     tts: bool = True
     voice_en: str = "en-US-AndrewNeural"
     voice_he: str = "he-IL-AvriNeural"
+    # Hands-free voice, "Hey Jarvis" heard by the Brain (ears.py); JARVIS_EARS=0 turns it off.
+    ears: bool = True
 
     @property
     def sync(self) -> bool:
@@ -168,6 +170,7 @@ class Settings:
             web=(get("JARVIS_WEB") or "1").lower() not in ("0", "off", "false", "no"),
             autoupdate=(get("JARVIS_AUTOUPDATE") or "1").lower() not in ("0", "off", "false", "no"),
             tts=(get("JARVIS_TTS") or "1").lower() not in ("0", "off", "false", "no"),
+            ears=(get("JARVIS_EARS") or "1").lower() not in ("0", "off", "false", "no"),
             voice_en=get("JARVIS_VOICE_EN") or "en-US-AndrewNeural",
             voice_he=get("JARVIS_VOICE_HE") or "he-IL-AvriNeural",
             connectors=role != "backup"
