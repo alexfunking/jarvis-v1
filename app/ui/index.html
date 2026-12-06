@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis</title>
+<!-- The app's start page: it makes sure the Brain is up, then goes to the HUD the Brain serves, signed in. -->
+<style>
+  html, body { height: 100%; margin: 0; background: radial-gradient(ellipse at 50% 45%, #140b04 0%, #050302 62%);
+               color: #f3d9b1; font-family: "Segoe UI", system-ui, sans-serif; }
+  .box { height: 100%; display: grid; place-items: center; text-align: center; }
+  .ring { width: 120px; height: 120px; border-radius: 50%; border: 2px solid #ffad3b; margin: 0 auto 22px;
+          box-shadow: 0 0 30px rgba(255, 173, 59, 0.45), inset 0 0 30px rgba(255, 173, 59, 0.25);
+          animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(0.92); opacity: 0.7; } }
+  h1 { font: 400 22px Consolas, monospace; letter-spacing: 0.4em; color: #ffd27a; margin: 0 0 8px; }
+  p { margin: 0; color: #a07a4c; font-size: 15px; min-height: 1.4em; }
+  p.error { color: #ff6a2b; }
+  button { margin-top: 18px; font: 13px Consolas, monospace; color: #ffad3b; background: transparent;
+           border: 1px solid rgba(255, 173, 59, 0.38); padding: 6px 14px; cursor: pointer; display: none; }
+  button:hover { background: #ffad3b; color: #050302; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div>
+    <div class="ring"></div>
+    <h1>JARVIS</h1>
+    <p id="status">Starting…</p>
+    <button id="retry" type="button">TRY AGAIN</button>
+  </div>
+</div>
+<script>
+  const status = document.getElementById("status");
+  const retry = document.getElementById("retry");
+  async function go() {
+    retry.style.display = "none";
+    status.className = "";
+    status.textContent = "Starting the Brain…";
+    try {
+      const url = await window.__TAURI__.core.invoke("brain_url");
+      status.textContent = "Connecting…";
+      location.replace(url);
+    } catch (err) {
+      status.className = "error";
+      status.textContent = String(err);
+      retry.style.display = "inline-block";
+    }
+  }
+  retry.addEventListener("click", go);
+  go();
+</script>
+</body>
+</html>

@@ -652,7 +652,9 @@
       response = await fetch(target + path, init);
     } catch (err) {
       if (target && target === primary) { chooseNode(); throw new Error("the desktop stopped answering; switching to the backup"); }
-      throw err;
+      // The Brain is down: in the app it is being started again; elsewhere the watchdog task brings it back.
+      throw new Error(window.__TAURI__ ? "the Brain isn't answering; Jarvis is starting it, try again in a few seconds"
+                                       : "the Brain isn't answering; it will be restarted soon");
     }
     if (response.status === 401) { gate.classList.add("open"); throw new Error("unauthorized"); }
     if (!response.ok) {
@@ -1190,6 +1192,7 @@
     }
     card.append(actions, el("div", "result", ""));
     approvalCards.set(a.id, card);
+    osNotify("Jarvis needs your approval", a.summary);
     log.appendChild(card);
     log.scrollTop = log.scrollHeight;
   }
@@ -1212,8 +1215,9 @@
     const live = el("div", "msg ai live md");
     const liveStep = el("div", "step", "Thinking…");
     const liveText = el("div", "partial", "");
-    const stop = el("button", "btn stop", "STOP");
+    const stop = el("button", "btn stop", "STOP ANSWER");
     stop.type = "button";
+    stop.title = "Stop Jarvis working on this answer";
     live.append(liveStep, liveText, stop);
     let task = null;
     stop.addEventListener("click", async () => {
@@ -1259,6 +1263,7 @@
     pending--;
     window.jarvisState("speaking");
     if (reply !== null) {
+      osNotify(failed ? "Jarvis: it didn't work" : "Jarvis answered", reply);
       const shown = say(failed ? "ai warn" : "ai", reply, meta);
       addArtifactButtons(shown, made);
       if (failed && task && task.state !== "cancelled") {  // a failed answer can be asked again as it was
@@ -1307,13 +1312,157 @@
   });
   showVoiceControls();
 
-  if (!Recognition) {
-    micButton.disabled = true;
-    micButton.title = "This browser cannot hear you. Use Edge or Chrome.";
+  // In the Jarvis app the page runs in WebView2, which has no speech recognition of its own, and some browsers
+  // have none either: there the mic records the voice itself (16 kHz mono WAV) and the Brain transcribes it with
+  // Gemini (POST /api/transcribe), as it does Telegram's voice messages. Click the mic again to send.
+  const recordMode = Boolean(window.__TAURI__) || !Recognition;
+  let recording = null;  // {stream, ctx, node, samples, rate, timer} while recording
+  const MAX_RECORD_SECONDS = 120;
+  const SILENCE_SECONDS = 1.3;  // quiet after speech that ends the sentence
+  const NOTHING_SAID_SECONDS = 8;  // no speech at all: stop without sending
+  // When the sentence is over: speech is a level well above the quietest moments so far (the floor, which drops at
+  // once and rises slowly); once you have spoken, quiet is anything far under that sentence's own peak, so
+  // background noise that a gain control lifts still counts as quiet. SILENCE_SECONDS of it ends the clip.
+  function makeEndpointer() {
+    let floor = null, peak = 0, level = 0, high = 0, spoke = false, quiet = 0, elapsed = 0;
+    return (rms, seconds) => {
+      elapsed += seconds;
+      level = level ? level * 0.6 + rms * 0.4 : rms;
+      floor = floor === null || level < floor ? level : floor + (level - floor) * 0.02;
+      peak = Math.max(peak, level);
+      if (level > peak * 0.5) high += seconds;  // time spent near the loudest so far: speaking
+      // Spoken: loud for a while, and the loudest is far above the quietest. Judged as it goes, so speaking from
+      // the very first moment counts as soon as the first pause shows what quiet sounds like.
+      if (!spoke && high >= 0.3 && peak > Math.max(floor * 4, floor + 0.01)) { spoke = true; quiet = 0; }
+      if (spoke) quiet = level < floor + (peak - floor) * 0.25 ? quiet + seconds : 0;
+      if (spoke && quiet >= SILENCE_SECONDS) return "stop";
+      if (!spoke && elapsed >= NOTHING_SAID_SECONDS) return "cancel";
+      return null;
+    };
   }
+  window.__jarvisEndpointer = makeEndpointer;  // for the tests below in the page; nothing else uses it
 
-  function stopListening() { if (recognizer) recognizer.stop(); }
+  function cancelRecording() {
+    if (!recording) return;
+    const { stream, ctx, node, timer, levels, verdicts, rate, hint } = recording;
+    hint.textContent = "🎤 I didn't hear anything, so nothing was sent.";
+    setTimeout(() => hint.remove(), 4000);
+    // nothing is sent but the levels, so the detector can be tuned on what this microphone really hears
+    api("/api/transcribe", { data: "", levels, debug: { rate, chunk: 4096, verdicts, stopped_by: "cancel",
+      app: Boolean(window.__TAURI__) } }).catch(() => {});
+    recording = null;
+    clearTimeout(timer);
+    node.disconnect();
+    stream.getTracks().forEach(t => t.stop());
+    ctx.close();
+    micButton.classList.remove("listening");
+    micButton.style.boxShadow = "";
+    micButton.setAttribute("aria-label", "Speak to Jarvis");
+    if (!pending) window.jarvisState("idle");
+  }
+  function wavFrom(chunks, rate) {
+    const target = 16000, ratio = rate / target;
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const all = new Float32Array(total);
+    let at = 0;
+    for (const c of chunks) { all.set(c, at); at += c.length; }
+    const length = Math.floor(total / ratio);
+    const view = new DataView(new ArrayBuffer(44 + length * 2));
+    const text = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+    text(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); text(8, "WAVE"); text(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, target, true); view.setUint32(28, target * 2, true); view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, length * 2, true);
+    for (let i = 0; i < length; i++) {
+      const s = Math.max(-1, Math.min(1, all[Math.floor(i * ratio)]));
+      view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([view.buffer], { type: "audio/wav" });
+  }
+  async function startRecording() {
+    if (recording) return;
+    stopSpeaking();
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } }); }
+    catch {
+      say("ai warn", "I can't use the microphone. In Windows: Settings › Privacy & security › Microphone, allow desktop apps (and Jarvis).");
+      return;
+    }
+    const ctx = new AudioContext();
+    if (ctx.state === "suspended") { try { await ctx.resume(); } catch {} }
+    const source = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const samples = [];
+    const endpoint = makeEndpointer();
+    const levels = [], verdicts = [];
+    node.onaudioprocess = (e) => {
+      const chunk = new Float32Array(e.inputBuffer.getChannelData(0));
+      samples.push(chunk);
+      let sum = 0;
+      for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+      const rms = Math.sqrt(sum / chunk.length);
+      const verdict = endpoint(rms, chunk.length / e.inputBuffer.sampleRate);
+      if (levels.length < 4000) levels.push(Math.round(rms * 100000) / 100000);
+      if (verdict) verdicts.push(`${verdict}@${levels.length}`);
+      micButton.style.boxShadow = `0 0 ${Math.round(Math.min(rms * 400, 28))}px var(--amber)`;  // it hears you
+      if (verdict === "stop") { stopRecording.auto = true; setTimeout(stopRecording, 0); }
+      else if (verdict === "cancel") setTimeout(cancelRecording, 0);
+    };
+    source.connect(node);
+    node.connect(ctx.destination);
+    window.jarvisChat(true);
+    const hint = say("ai folder", "🎤 Listening… I'll send it when you stop talking (or click the mic).");
+    recording = { stream, ctx, node, samples, levels, verdicts, hint, rate: ctx.sampleRate,
+                  timer: setTimeout(stopRecording, MAX_RECORD_SECONDS * 1000) };
+    micButton.classList.add("listening");
+    micButton.setAttribute("aria-label", "Recording; click to send");
+    window.jarvisState("listening");
+  }
+  async function stopRecording() {
+    if (!recording) return;
+    const { stream, ctx, node, samples, rate, timer, levels, verdicts, hint } = recording;
+    hint.remove();
+    const how = stopRecording.auto ? "auto" : "click";
+    stopRecording.auto = false;
+    recording = null;
+    clearTimeout(timer);
+    node.disconnect();
+    stream.getTracks().forEach(t => t.stop());
+    ctx.close();
+    micButton.classList.remove("listening");
+    micButton.style.boxShadow = "";
+    micButton.setAttribute("aria-label", "Speak to Jarvis");
+    const seconds = samples.reduce((n, c) => n + c.length, 0) / rate;
+    if (seconds < 0.6) { if (!pending) window.jarvisState("idle"); return; }
+    window.jarvisState("thinking");
+    window.jarvisChat(true);
+    const note = say("ai folder", "🎤 Transcribing…");
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(new Error("could not read the recording"));
+        r.readAsDataURL(wavFrom(samples, rate));
+      });
+      const { text } = await api("/api/transcribe", { data, mime: "audio/wav", levels,
+        debug: { rate, chunk: 4096, verdicts, stopped_by: how, app: Boolean(window.__TAURI__) } });
+      note.remove();
+      if (!text) { say("ai warn", "I didn't catch that. Try again, a bit closer to the mic."); if (!pending) window.jarvisState("idle"); return; }
+      input.value = text;
+      growInput();
+      heardByVoice = true;
+      document.getElementById("command").requestSubmit();
+    } catch (err) {
+      note.remove();
+      say("ai warn", `I couldn't transcribe that (${err.message}).`);
+      if (!pending) window.jarvisState("idle");
+    }
+  }
+  if (recordMode) micButton.title = "Speak to Jarvis (Ctrl+Space): it sends when you stop talking, or click again";
+
+  function stopListening() { if (recordMode) { stopRecording(); return; } if (recognizer) recognizer.stop(); }
   function startListening() {
+    if (recordMode) { startRecording(); return; }
     if (!Recognition || recognizer) return;
     stopSpeaking();
     const r = new Recognition();
@@ -1351,9 +1500,10 @@
     window.jarvisState("listening");
     try { r.start(); } catch { recognizer = null; micButton.classList.remove("listening"); }
   }
-  micButton.addEventListener("click", () => (recognizer ? stopListening() : startListening()));
+  const listeningNow = () => Boolean(recordMode ? recording : recognizer);
+  micButton.addEventListener("click", () => (listeningNow() ? stopListening() : startListening()));
   document.addEventListener("keydown", (e) => {
-    if (e.ctrlKey && e.code === "Space") { e.preventDefault(); recognizer ? stopListening() : startListening(); }
+    if (e.ctrlKey && e.code === "Space") { e.preventDefault(); listeningNow() ? stopListening() : startListening(); }
     if (e.key === "Escape") { stopListening(); stopSpeaking(); }
   });
 
@@ -1458,6 +1608,31 @@
       document.getElementById("command").requestSubmit();
     }
   });
+  // In the Jarvis app (app/, Tauri): the ask box (Ctrl+Alt+J) and the tray call these, and answers and approvals
+  // become Windows notifications while the window is not in front. In a browser none of this exists.
+  window.jarvisNewChat = () => { openChat(""); input.focus(); };
+  // The app saw the Brain come back after it was down: fresh panels and chats, and a word in the chat.
+  window.jarvisBrainBack = () => {
+    refresh().catch(() => {});
+    loadChats().catch(() => {});
+    say("ai folder", "The Brain is back.");
+  };
+  window.jarvisAsk = (text, fresh) => {
+    if (fresh) openChat("");
+    window.jarvisChat(true);
+    input.value = String(text || "");
+    growInput();
+    document.getElementById("command").requestSubmit();
+  };
+  async function osNotify(title, body) {
+    const n = window.__TAURI__ && window.__TAURI__.notification;
+    if (!n || document.hasFocus()) return;
+    try {
+      if (!(await n.isPermissionGranted()) && (await n.requestPermission()) !== "granted") return;
+      n.sendNotification({ title, body: String(body || "").replace(/\s+/g, " ").slice(0, 180) });
+    } catch { /* a notification is a nicety */ }
+  }
+
   // Who answers: AUTO lets Jarvis choose; anything else goes in front of the request, as if typed.
   const modelSelect = document.getElementById("model");
   const MODEL_KEY = "jarvis-model";

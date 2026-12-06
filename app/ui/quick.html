@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ask Jarvis</title>
+<!-- The ask box (Ctrl+Alt+J): one question from anywhere; Enter sends it to the HUD, Escape closes. -->
+<style>
+  html, body { height: 100%; margin: 0; background: #0c0703; overflow: hidden; }
+  .box { height: 100%; box-sizing: border-box; border: 1px solid #ffad3b; display: flex; flex-direction: column;
+         gap: 6px; padding: 12px 14px; box-shadow: inset 0 0 24px rgba(255, 173, 59, 0.12); }
+  .top { display: flex; justify-content: space-between; font: 12px Consolas, monospace; color: #a07a4c;
+         letter-spacing: 0.2em; }
+  textarea { flex: 1; resize: none; background: rgba(20, 10, 2, 0.9); border: 1px solid rgba(255, 173, 59, 0.38);
+             color: #ffd27a; font: 18px "Segoe UI", system-ui, sans-serif; padding: 8px 12px; outline: none;
+             unicode-bidi: plaintext; }
+  textarea:focus { border-color: #ffad3b; }
+  textarea::placeholder { color: #8a5414; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="top"><span>ASK JARVIS</span><span>ENTER sends · SHIFT+ENTER new line · ESC closes</span></div>
+  <textarea id="q" dir="auto" placeholder="What do you need?" autofocus></textarea>
+</div>
+<script>
+  const q = document.getElementById("q");
+  const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+  window.openQuick = () => { q.value = ""; setTimeout(() => q.focus(), 30); };
+  q.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); invoke("hide_quick"); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      const text = q.value.trim();
+      if (text) invoke("ask_from_quick", { text });
+    }
+  });
+</script>
+</body>
+</html>

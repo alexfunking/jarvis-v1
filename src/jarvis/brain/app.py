@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import secrets
 import sys
 import threading
@@ -58,6 +59,9 @@ class AnswerRequest(BaseModel):
 
 
 REVIEW_EVERY_SECONDS = 5 * 60
+MAX_VOICE_B64 = 16_000_000  # about 12 MB of audio: over 6 minutes of 16 kHz mono WAV
+VOICE_SUFFIXES = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "audio/webm": ".webm",
+                  "audio/mpeg": ".mp3"}
 EXTRA_HOST_RETRY_SECONDS = 30
 BRIEF_CHECK_SECONDS = 60
 
@@ -171,6 +175,14 @@ class ArtifactData(BaseModel):
     data: dict[str, object]
 
 
+class VoiceClip(BaseModel):
+    data: str = Field(max_length=MAX_VOICE_B64)  # base64 (a data: URL is fine), WAV from the HUD's recorder
+    mime: str = Field(default="audio/wav", max_length=60)
+    # What the page's end-of-sentence detector measured (levels per chunk, no audio): kept for tuning it.
+    levels: list[float] = Field(default_factory=list, max_length=4000)
+    debug: dict[str, object] = Field(default_factory=dict)
+
+
 class WorkspaceCommand(BaseModel):
     command: str = Field(max_length=600)
     conversation_id: str | None = None
@@ -259,6 +271,8 @@ def create_app(
     routine_store: routines_mod.RoutineStore | None = None,
     uploads_dir: Path | None = None,
     vault_dir: Path | None = None,
+    transcriber: Callable[[Path], str | None] | None = None,
+    voice_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -364,6 +378,34 @@ def create_app(
         if task is None:
             raise HTTPException(status_code=404, detail="no such conversation")
         return task.to_json()
+
+    @app.post("/api/transcribe", dependencies=[Depends(require_token)])
+    def transcribe(clip: VoiceClip) -> dict[str, str]:
+        """Speech to text for the app's microphone (WebView2 cannot recognize speech itself): Gemini reads the
+        clip, which is deleted right after, as for Telegram's voice messages."""
+        if voice_dir is not None and clip.levels:  # the last recording's levels only, for tuning the detector
+            voice_dir.mkdir(parents=True, exist_ok=True)
+            (voice_dir.parent / "voice-levels.json").write_text(
+                json.dumps({"at": time.time(), "levels": clip.levels, **clip.debug}), encoding="utf-8")
+        if transcriber is None or voice_dir is None:
+            raise HTTPException(status_code=503, detail="speech to text needs Gemini (agy) on this computer")
+        suffix = VOICE_SUFFIXES.get(clip.mime.split(";")[0].strip().lower())
+        if suffix is None:
+            raise HTTPException(status_code=400, detail="send WAV, OGG, WebM or MP3 audio")
+        try:
+            audio = base64.b64decode(clip.data.split(",", 1)[-1], validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail="not valid audio data") from exc
+        if len(audio) < 1000:
+            return {"text": ""}
+        voice_dir.mkdir(parents=True, exist_ok=True)
+        path = voice_dir / f"mic-{secrets.token_hex(6)}{suffix}"
+        try:
+            path.write_bytes(audio)
+            text = transcriber(path)
+        finally:
+            path.unlink(missing_ok=True)
+        return {"text": (text or "").strip()}
 
     @app.post("/api/uploads", dependencies=[Depends(require_token)])
     def upload(request: UploadRequest) -> dict[str, object]:
@@ -832,14 +874,17 @@ def main() -> int:
     threading.Thread(target=dog.forever, daemon=True).start()
     if settings.autoupdate and not settings.backup:
         threading.Thread(target=updater.Updater(ROOT, queue.request_lock, alerts).forever, daemon=True).start()
+    # Speech to text with Gemini, for Telegram's voice messages and the app's microphone (WebView2 has no
+    # speech recognition of its own).
+    from jarvis.brain import gemini as gemini_mod
+
+    voice_dir = settings.data_dir / "voice"
+    hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
+            if settings.gemini and gemini_mod.find_agy() else None)
     # Telegram (stage T): the desktop reads Jarvis's bot; the laptop only while the desktop is unreachable.
     if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
         from jarvis.brain.telegram_channel import BotApi, TelegramChannel
-        from jarvis.brain import gemini as gemini_mod
 
-        voice_dir = settings.data_dir / "voice"
-        hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
-                if settings.gemini and gemini_mod.find_agy() else None)
         channel = TelegramChannel(BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id, queue,
                                   settings.data_dir / "telegram.json", approval_store, listen,
                                   transcriber=hear, voice_dir=voice_dir, mcps=agent.mcps,
@@ -864,6 +909,8 @@ def main() -> int:
         routine_store=routine_store,
         uploads_dir=uploads_dir,
         vault_dir=settings.vault_dir,
+        transcriber=hear,
+        voice_dir=voice_dir,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),

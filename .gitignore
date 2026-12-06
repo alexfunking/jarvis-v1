@@ -8,3 +8,8 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 data/
+
+# the Windows app (app/, Tauri)
+app/node_modules/
+app/src-tauri/target/
+app/src-tauri/gen/

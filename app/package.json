@@ -1,0 +1,14 @@
+{
+  "name": "jarvis-app",
+  "private": true,
+  "version": "0.1.1",
+  "description": "Jarvis as a Windows app: the HUD in its own window, a tray icon, a global shortcut and notifications.",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

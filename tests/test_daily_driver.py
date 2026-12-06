@@ -306,3 +306,24 @@ def test_the_chats_folder_reaches_its_run_and_the_api_sets_it() -> None:
     queue.run(task.id)
     assert list(agent.folders.values()) == [workspace.Workspace(course.resolve())]
     assert client.post("/api/workspace", json={"command": "hello"}, headers=AUTH).status_code == 400
+
+
+def test_the_apps_microphone_is_transcribed_by_the_brain(tmp_path: Path) -> None:
+    heard: list[bytes] = []
+
+    def fake(path: Path) -> str | None:
+        heard.append(path.read_bytes())
+        return " hello Jarvis "
+
+    queue = TaskQueue(EchoAgent(), ConversationStore())
+    client = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False,
+                                   queue, transcriber=fake, voice_dir=tmp_path / "voice"))
+    clip = "data:audio/wav;base64," + base64.b64encode(b"RIFF" + b"\0" * 2000).decode()
+    assert client.post("/api/transcribe", json={"data": clip}, headers=AUTH).json() == {"text": "hello Jarvis"}
+    assert heard and not list((tmp_path / "voice").iterdir())  # the clip is deleted right after
+    assert client.post("/api/transcribe", json={"data": clip, "mime": "video/mp4"}, headers=AUTH).status_code == 400
+    tiny = base64.b64encode(b"RIFF").decode()
+    assert client.post("/api/transcribe", json={"data": tiny}, headers=AUTH).json() == {"text": ""}
+    no_gemini = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False,
+                                      queue))
+    assert no_gemini.post("/api/transcribe", json={"data": clip}, headers=AUTH).status_code == 503
