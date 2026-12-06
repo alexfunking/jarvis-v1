@@ -163,6 +163,10 @@ class AskRequest(BaseModel):
     attachments: list[str] = Field(default_factory=list, max_length=10)  # ids from POST /api/uploads
 
 
+class CategoryRequest(BaseModel):
+    category: str = Field(max_length=60)
+
+
 class ArtifactData(BaseModel):
     data: dict[str, object]
 
@@ -375,7 +379,14 @@ def create_app(
 
     @app.get("/api/conversations", dependencies=[Depends(require_token)])
     def list_conversations() -> list[dict[str, object]]:
-        return [conversation.summary() for conversation in task_queue.conversations.recent()]
+        return [conversation.summary() for conversation in task_queue.conversations.recent(limit=300)]
+
+    @app.put("/api/conversations/{conversation_id}/category", dependencies=[Depends(require_token)])
+    def set_category(conversation_id: str, request: CategoryRequest) -> dict[str, bool]:
+        """The user files a chat by hand; it syncs, and the later choice wins on both computers."""
+        if not task_queue.conversations.set_category(conversation_id, request.category):
+            raise HTTPException(status_code=404, detail="no such conversation")
+        return {"saved": True}
 
     @app.post("/api/conversations/import", dependencies=[Depends(require_token)])
     def import_conversations(request: ImportRequest) -> dict[str, object]:
@@ -742,6 +753,10 @@ def _serve_forever(app: FastAPI, host: str, port: int) -> None:
 def _review_forever(queue: tasks.TaskQueue) -> None:
     while True:
         time.sleep(REVIEW_EVERY_SECONDS)
+        try:  # quiet chats get a category first, so the memory review files what it keeps under it
+            queue.categorize_idle()
+        except Exception as exc:  # the thread must outlive one bad call
+            print(f"categorizing chats failed: {exc}", file=sys.stderr)
         try:
             queue.review_idle()
         except Exception as exc:  # the thread must outlive one bad review

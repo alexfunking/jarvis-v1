@@ -35,9 +35,12 @@ class InboxItem:
 def job_matches(jobfinder_dir: Path, limit: int = MAX_ITEMS) -> list[InboxItem]:
     """Matches with no label and no answer, best first. Reads the database the daily run uses."""
     db = jobfinder_dir / "data" / "jobs.db"
-    if not db.exists():
+    priorities_file = jobfinder_dir / "priorities.txt"
+    # Synced jobs can arrive before job-finder is set up on this computer (the laptop gets the database from the
+    # desktop, but priorities.txt is copied by hand): no matches yet, rather than an error that hides the HUD.
+    if not db.exists() or not priorities_file.exists():
         return []
-    priorities = load_priorities(jobfinder_dir / "priorities.txt")
+    priorities = load_priorities(priorities_file)
     labels = load_labels(jobfinder_dir / "data" / "labels.jsonl")
     store = JobStore.open(db)
     try:

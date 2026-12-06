@@ -46,7 +46,7 @@
     height: 100vh;
     display: grid;
     grid-template-columns: minmax(220px, 290px) 1fr minmax(220px, 290px);
-    grid-template-rows: 64px 1fr 92px;
+    grid-template-rows: 64px minmax(0, 1fr) auto;
     gap: 14px;
     padding: 18px 22px;
   }
@@ -152,7 +152,7 @@
                        background: linear-gradient(180deg, rgba(5, 3, 2, 0.35), rgba(5, 3, 2, 0.82) 12%);
                        mask-image: linear-gradient(transparent, #000 40px); }
   .msg { font-size: 17px; line-height: 1.35; unicode-bidi: plaintext; }
-  .msg.me { color: var(--muted); }
+  .msg.me { color: var(--muted); white-space: pre-wrap; }
   .msg.me::before { content: "› "; color: var(--amber-dim); }
   .msg.ai { color: var(--amber-hot); text-shadow: 0 0 10px rgba(255, 173, 59, 0.35); white-space: pre-wrap; }
   .msg.warn { color: var(--warn); text-shadow: none; }
@@ -161,7 +161,7 @@
                         unicode-bidi: isolate; direction: ltr; }
   .msg.folder { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); }
   .command .attach { padding: 4px 8px; }
-  .command .attached { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+  .command .attached { order: -1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
   .command .attached:empty { display: none; }
   .command .chip { font-size: 11px; padding: 2px 8px; unicode-bidi: plaintext; }
   /* A request being answered: the step in use, the answer so far, and STOP. */
@@ -185,7 +185,7 @@
   /* Command bar */
   .command {
     grid-column: 1 / -1;
-    display: flex; align-items: center; gap: 14px;
+    display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap;
     border-top: 1px solid var(--line);
     padding-top: 14px;
   }
@@ -213,13 +213,88 @@
   }
   .command input:focus { border-color: var(--amber); box-shadow: 0 0 18px rgba(255, 173, 59, 0.25) inset; }
   .command input::placeholder { color: var(--amber-dim); }
-  .send { height: 54px; padding: 0 22px; font-size: 15px; }
+  .send { height: 54px; padding: 0 22px; font-size: 15px; margin-inline-start: auto; }
   .chats { display: flex; gap: 6px; align-items: center; flex: none; }
   .chats select { height: 54px; width: 220px; background: rgba(20, 10, 2, 0.8); border: 1px solid var(--line);
                   color: var(--amber-hot); font-family: var(--mono); font-size: 13px; padding: 0 8px; outline: none;
                   unicode-bidi: plaintext; }
   .chats .btn { height: 54px; padding: 0 10px; }
   .msg .meta { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); margin-inline-start: 8px; }
+
+  /* Answers as Markdown: paragraphs, lists, tables, code with COPY. Text only ever goes in as text nodes. */
+  .msg.ai.md { white-space: normal; }
+  .msg.md p { margin: 0 0 8px; white-space: pre-wrap; }
+  .msg.md h1, .msg.md h2, .msg.md h3, .msg.md h4 { font-family: var(--ui); margin: 10px 0 6px; color: var(--amber-hot);
+                                                  letter-spacing: 0.02em; text-shadow: none; }
+  .msg.md h1 { font-size: 1.35em; } .msg.md h2 { font-size: 1.2em; } .msg.md h3, .msg.md h4 { font-size: 1.05em; }
+  .msg.md ul, .msg.md ol { margin: 0 0 8px; padding-inline-start: 22px; }
+  .msg.md li { margin: 2px 0; }
+  .msg.md blockquote { margin: 0 0 8px; padding: 2px 10px; border-inline-start: 2px solid var(--amber-dim); color: var(--muted); }
+  .msg.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+  .msg.md a { color: var(--amber); }
+  .msg.md code { font-family: var(--mono); font-size: 0.92em; background: rgba(255, 173, 59, 0.1); padding: 0 4px;
+                 color: var(--text); text-shadow: none; }
+  .msg.md .code { position: relative; margin: 0 0 8px; direction: ltr; unicode-bidi: isolate; }
+  .msg.md pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: rgba(5, 3, 2, 0.85);
+                border: 1px solid rgba(255, 173, 59, 0.22); text-shadow: none; white-space: pre; }
+  .msg.md pre code { background: none; padding: 0; font-size: 14px; line-height: 1.45; }
+  .msg.md .code .lang { position: absolute; top: 4px; left: 10px; font-family: var(--mono); font-size: 10px;
+                        color: var(--amber-dim); }
+  .msg.md .code .btn { position: absolute; top: 4px; right: 6px; font-size: 10px; padding: 1px 6px; }
+  .msg.md table { border-collapse: collapse; margin: 0 0 8px; font-size: 0.95em; display: block; overflow-x: auto; }
+  .msg.md th, .msg.md td { border: 1px solid rgba(255, 173, 59, 0.25); padding: 4px 8px; text-align: start; }
+  .msg.md th { color: var(--amber-hot); background: rgba(255, 173, 59, 0.08); }
+  .msg .tools { display: flex; gap: 6px; margin-top: 4px; opacity: 0; transition: opacity 0.15s; }
+  .msg:hover .tools, .msg:focus-within .tools { opacity: 1; }
+  .msg .tools .btn { font-size: 10px; padding: 1px 7px; }
+
+  /* Work mode: a plain chat for the day's work. Chats on the left with search, the answer full width. */
+  .sidebar { display: none; }
+  /* The question box sits on top, across the whole row; everything else is under it. */
+  .command textarea { order: -2; flex: 1 1 100%; min-height: 54px; max-height: 40vh; resize: none; background: rgba(20, 10, 2, 0.8);
+    border: 1px solid var(--line); color: var(--amber-hot); font-family: var(--ui); font-size: 20px; line-height: 1.35;
+    padding: 13px 18px; outline: none; letter-spacing: 0.03em; unicode-bidi: plaintext; overflow-y: auto; }
+  .command textarea:focus { border-color: var(--amber); box-shadow: 0 0 18px rgba(255, 173, 59, 0.25) inset; }
+  .command textarea::placeholder { color: var(--amber-dim); }
+  .command .model { height: 54px; background: rgba(20, 10, 2, 0.8); border: 1px solid var(--line); color: var(--amber);
+                    font-family: var(--mono); font-size: 12px; padding: 0 6px; outline: none; flex: none; }
+  .mode { font-family: var(--mono); font-size: 13px; }
+  @media (min-width: 861px) {
+    .hud.work { grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr) auto; }
+    .hud.work .panel, .hud.work .corner, .hud.work .ticks, .hud.work .voice-controls { display: none; }
+    .hud.work #orb { opacity: 0.12; }
+    .hud.work .sidebar { display: flex; flex-direction: column; gap: 8px; grid-column: 1; grid-row: 2 / 4; min-height: 0;
+                         border: 1px solid var(--line); background: rgba(12, 6, 2, 0.82); padding: 10px; }
+    .hud.work .center { grid-column: 2; grid-row: 2; padding-top: 0 !important; }
+    .hud.work .log { max-height: 100%; height: 100%; margin: 0 auto; width: 100%; max-width: 1000px; mask-image: none;
+                     background: rgba(5, 3, 2, 0.78); padding: 16px 20px; gap: 14px; }
+    .hud.work .msg { font-size: 16px; line-height: 1.55; }
+    .hud.work .msg.ai { color: var(--text); text-shadow: none; }
+    .hud.work .msg.me { color: var(--amber-hot); border-inline-start: 2px solid var(--amber-dim); padding-inline-start: 10px; }
+    .hud.work .msg.me::before { content: none; }
+    .hud.work .command { grid-column: 2; grid-row: 3; align-items: flex-end; flex-wrap: wrap; }
+    .hud.work .chats select { display: none; }
+    .hud.work .command .ring { width: 46px; height: 46px; }
+    .hud.work .command textarea { font-size: 16px; min-height: 46px; padding: 12px 14px; }
+    .hud.work .command .model, .hud.work .send, .hud.work .chats .btn { height: 46px; }
+  }
+  .sidebar input { height: 34px; background: #140a02; border: 1px solid var(--line); color: var(--amber-hot);
+                   font-family: var(--ui); font-size: 15px; padding: 0 10px; outline: none; unicode-bidi: plaintext; }
+  .sidebar .list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  .sidebar .chat { text-align: start; background: transparent; border: 0; border-inline-start: 2px solid transparent;
+                   color: var(--text); font-family: var(--ui); font-size: 15px; padding: 6px 8px; cursor: pointer;
+                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+  .sidebar .chat:hover { background: var(--amber-faint); }
+  .sidebar .chat.on { border-inline-start-color: var(--amber); color: var(--amber-hot); background: var(--amber-faint); }
+  .sidebar .chat small { display: block; font-family: var(--mono); font-size: 10px; color: var(--amber-dim); }
+  .sidebar .group { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.18em;
+                    margin: 8px 0 2px; padding: 0 8px; unicode-bidi: plaintext; }
+  .sidebar .entry { display: flex; align-items: stretch; }
+  .sidebar .entry .chat { flex: 1; min-width: 0; }
+  .sidebar .entry .del { opacity: 0; border: 0; background: transparent; color: var(--amber-dim); cursor: pointer;
+                         padding: 0 8px; font-size: 13px; }
+  .sidebar .entry:hover .del, .sidebar .entry .del:focus { opacity: 1; }
+  .sidebar .entry .del:hover { color: var(--warn); }
 
   /* Frame decorations */
   .corner { position: absolute; width: 28px; height: 28px; border: 2px solid var(--amber); z-index: 2;
@@ -253,6 +328,8 @@
     .chats select { flex: 1; width: auto; min-width: 0; height: 40px; }
     .chats .btn { height: 40px; }
     .command input { height: 46px; font-size: 17px; min-width: 0; }
+    .command textarea { min-height: 46px; font-size: 17px; min-width: 0; padding: 11px 14px; }
+    .command .model { height: 46px; }
     .send { height: 46px; padding: 0 14px; }
     .hud { grid-template-rows: 56px 46vh auto auto auto; grid-template-rows: 56px 46dvh auto auto auto; }
     .hud.chatting { grid-template-rows: 56px 62vh auto auto auto; grid-template-rows: 56px 62dvh auto auto auto; }
@@ -275,8 +352,14 @@
     <div class="bar"></div>
     <div class="node" id="node" title="Which Brain answers"></div>
     <div class="state" id="state">idle</div>
+    <button class="btn mode" type="button" id="mode" title="Open your chats: the list and a full-width conversation (Alt+W)">CHATS</button>
     <div class="clock" id="clock">--:--:--</div>
   </header>
+
+  <aside class="sidebar" id="sidebar" aria-label="Chats">
+    <input id="chat-search" type="search" placeholder="Search chats  (Ctrl+K)" aria-label="Search chats" dir="auto">
+    <div class="list" id="chat-list"></div>
+  </aside>
 
   <section class="panel left">
     <h2>SYSTEMS <span class="tag" id="updated"></span></h2>
@@ -313,7 +396,12 @@
     </div>
     <button class="btn attach" type="button" id="attach" title="Attach files (or paste / drop them)" aria-label="Attach files">📎</button>
     <input type="file" id="files" multiple hidden>
-    <input id="input" placeholder="Ask Jarvis…  (Ctrl+Space to speak · /bg /opus /sonnet /haiku /local /gemini /team)" aria-label="Ask Jarvis" dir="auto">
+    <select class="model" id="model" aria-label="Who answers" title="Who answers (Auto lets Jarvis choose)">
+      <option value="">AUTO</option><option value="/haiku">HAIKU</option><option value="/sonnet">SONNET</option>
+      <option value="/opus">OPUS</option><option value="/team">TEAM</option><option value="/gemini">GEMINI</option>
+      <option value="/local">LOCAL</option><option value="/bg">BACKGROUND</option>
+    </select>
+    <textarea id="input" rows="1" placeholder="Ask Jarvis…  (Enter sends · Shift+Enter new line · Ctrl+Space to speak)" aria-label="Ask Jarvis" dir="auto"></textarea>
     <button class="btn send" type="submit">SEND</button>
     <div class="attached" id="attached"></div>
   </form>
@@ -540,6 +628,14 @@
   const gate = document.getElementById("gate");
   const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } };
   const setToken = (v) => { try { localStorage.setItem(TOKEN_KEY, v); } catch {} };
+  // The Jarvis shortcut opens the page with #token=… (scripts\open_jarvis.ps1 reads it from this computer's .env),
+  // so it never asks. The fragment never reaches a server, and it is taken out of the address at once.
+  (() => {
+    const found = /(?:^#|&)token=([^&]+)/.exec(location.hash);
+    if (!found) return;
+    setToken(decodeURIComponent(found[1]));
+    history.replaceState(null, "", location.pathname + location.search);
+  })();
   let greeted = false;
 
   // Which Brain answers. The page served by the backup on the laptop tries the desktop first ("primary")
@@ -661,7 +757,8 @@
 
   async function refresh() {
     try {
-      const [s, items] = await Promise.all([api("/api/status"), api("/api/inbox")]);
+      // The inbox failing must not hide the rest: the status comes first, the inbox when it can.
+      const [s, items] = await Promise.all([api("/api/status"), api("/api/inbox").catch(() => [])]);
       renderStatus(s); renderInbox(items); loadArtifacts();
       if (!greeted) {
         greeted = true;
@@ -716,10 +813,158 @@
   let currentChat = (() => { try { return localStorage.getItem(CHAT_KEY) || ""; } catch { return ""; } })();
   const rememberChat = (id) => { currentChat = id; try { localStorage.setItem(CHAT_KEY, id); } catch {} };
 
+  // Markdown for Jarvis's answers, built as DOM nodes: every piece of text goes in as a text node, never as HTML.
+  // Equations (\( \), \[ \], $$ $$) are left as text for KaTeX, so * or _ inside them stays as written.
+  const SAFE_URL = /^(https?:|mailto:)/i;
+  function inline(text) {
+    const frag = document.createDocumentFragment();
+    const math = /(\\\(.+?\\\)|\\\[.+?\\\]|\$\$.+?\$\$)/g;
+    let last = 0;
+    for (const m of text.matchAll(math)) {
+      frag.append(inlineMarks(text.slice(last, m.index)), document.createTextNode(m[0]));
+      last = m.index + m[0].length;
+    }
+    frag.append(inlineMarks(text.slice(last)));
+    return frag;
+  }
+  function inlineMarks(text) {
+    const frag = document.createDocumentFragment();
+    const re = /`([^`\n]+)`|\*\*(.+?)\*\*|(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+    let last = 0;
+    for (const m of text.matchAll(re)) {
+      frag.append(document.createTextNode(text.slice(last, m.index)));
+      if (m[1] !== undefined) frag.append(el("code", "", m[1]));
+      else if (m[2] !== undefined) { const b = el("strong", ""); b.append(inlineMarks(m[2])); frag.append(b); }
+      else if (m[3] !== undefined) { const i = el("em", ""); i.append(inlineMarks(m[3])); frag.append(i); }
+      else if (SAFE_URL.test(m[5])) {
+        const a = el("a", "", m[4]);
+        a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer";
+        frag.append(a);
+      } else frag.append(document.createTextNode(m[0]));
+      last = m.index + m[0].length;
+    }
+    frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  }
+  async function copyText(text, button) {
+    try { await navigator.clipboard.writeText(text); button.textContent = "COPIED"; }
+    catch { button.textContent = "COPY FAILED"; }
+    setTimeout(() => { button.textContent = "COPY"; }, 1500);
+  }
+  function codeBlock(code, lang) {
+    const box = el("div", "code");
+    const pre = el("pre", "");
+    pre.append(el("code", "", code));
+    const copy = el("button", "btn", "COPY");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyText(code, copy));
+    box.append(pre, copy);
+    if (lang) box.append(el("span", "lang", lang));
+    return box;
+  }
+  const isTableRow = (l) => /^\s*\|.*\|\s*$/.test(l);
+  const isTableRule = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  function renderMarkdown(text) {
+    const out = document.createDocumentFragment();
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = line.match(/^\s*(```|~~~)\s*([\w+#.-]*)\s*$/);
+      if (fence) {
+        const body = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+        i++;
+        out.append(codeBlock(body.join("\n"), fence[2]));
+        continue;
+      }
+      if (/^\s*\$\$\s*$/.test(line)) {  // a display equation over several lines: one paragraph, for KaTeX
+        const body = [line];
+        i++;
+        while (i < lines.length) { body.push(lines[i]); if (/^\s*\$\$\s*$/.test(lines[i++])) break; }
+        out.append(el("p", "", body.join("\n")));
+        continue;
+      }
+      const heading = line.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) { const h = el("h" + heading[1].length, ""); h.append(inline(heading[2])); out.append(h); i++; continue; }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.append(el("hr", "")); i++; continue; }
+      if (isTableRow(line) && i + 1 < lines.length && isTableRule(lines[i + 1])) {
+        const table = el("table", ""), head = el("tr", "");
+        for (const c of cells(line)) { const th = el("th", ""); th.append(inline(c)); head.append(th); }
+        table.append(head);
+        i += 2;
+        while (i < lines.length && isTableRow(lines[i])) {
+          const tr = el("tr", "");
+          for (const c of cells(lines[i++])) { const td = el("td", ""); td.append(inline(c)); tr.append(td); }
+          table.append(tr);
+        }
+        out.append(table);
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        const body = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
+        const q = el("blockquote", "");
+        q.append(renderMarkdown(body.join("\n")));
+        out.append(q);
+        continue;
+      }
+      const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (item) {
+        const ordered = /\d/.test(item[2]);
+        const list = el(ordered ? "ol" : "ul", "");
+        while (i < lines.length) {
+          const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          if (m && /\d/.test(m[2]) === ordered && m[1].length <= item[1].length + 1) {
+            const li = el("li", "");
+            li.append(inline(m[3]));
+            list.append(li);
+            i++;
+          } else if (m || (/^\s{2,}\S/.test(lines[i]) && list.lastChild)) {  // a nested or continued line
+            const sub = [];
+            while (i < lines.length && /^\s{2,}\S/.test(lines[i])) sub.push(lines[i++].replace(/^\s{2,4}/, ""));
+            if (!sub.length) break;
+            list.lastChild.append(renderMarkdown(sub.join("\n")));
+          } else break;
+        }
+        out.append(list);
+        continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !/^(\s*(```|~~~)|#{1,4}\s|\s*>|\s*([-*+]|\d+[.)])\s+\S|\s*\$\$\s*$)/.test(lines[i])
+             && !(isTableRow(lines[i]) && i + 1 < lines.length && isTableRule(lines[i + 1]))) para.push(lines[i++]);
+      if (!para.length) para.push(lines[i++]);
+      const p = el("p", "");
+      p.append(inline(para.join("\n")));
+      out.append(p);
+    }
+    return out;
+  }
+
   function say(cls, text, meta) {
-    const div = el("div", "msg " + cls, text);
+    const ai = cls.startsWith("ai") && !cls.includes("folder");
+    const div = el("div", "msg " + cls + (ai ? " md" : ""));
+    if (ai) div.append(renderMarkdown(text)); else div.textContent = text;
     if (meta) div.appendChild(el("span", "meta", meta));
-    if (cls.startsWith("ai")) renderMath(div);
+    if (ai) renderMath(div);
+    const tools = el("div", "tools");
+    if (ai && text) {
+      const copy = el("button", "btn", "COPY");
+      copy.type = "button";
+      copy.addEventListener("click", () => copyText(text, copy));
+      tools.append(copy);
+    }
+    if (cls === "me") {
+      const edit = el("button", "btn", "EDIT");
+      edit.type = "button";
+      edit.title = "Put this back in the box to change and send again";
+      edit.addEventListener("click", () => { input.value = text.replace(/\n📎 .*$/, ""); growInput(); input.focus(); });
+      tools.append(edit);
+    }
+    if (tools.childElementCount) div.append(tools);
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
     return div;
@@ -812,8 +1057,78 @@
   const metaOf = (model, seconds, team) => [model, seconds !== null && seconds !== undefined ? seconds + "s" : "",
     team ? "team: " + team : ""].filter(Boolean).join(" · ");
 
+  // The HUD is the main view. CHATS opens the chats view: the list on the left (by category, with search and
+  // delete) and the conversation full width. The choice is kept per device.
+  const MODE_KEY = "jarvis-mode";
+  const modeButton = document.getElementById("mode");
+  function setMode(work) {
+    hud.classList.toggle("work", work);
+    modeButton.textContent = work ? "HUD" : "CHATS";
+    try { localStorage.setItem(MODE_KEY, work ? "work" : "hud"); } catch {}
+    requestAnimationFrame(resize);
+  }
+  setMode((() => { try { return localStorage.getItem(MODE_KEY); } catch { return null; } })() === "work");
+  modeButton.addEventListener("click", () => setMode(!hud.classList.contains("work")));
+  const chatList = document.getElementById("chat-list");
+  const chatSearch = document.getElementById("chat-search");
+  let allChats = [];
+  function chatEntry(c) {
+    const row = el("div", "entry");
+    const b = el("button", "chat" + (c.id === currentChat ? " on" : ""), c.title);
+    b.type = "button";
+    b.title = c.title;
+    const when = new Date(c.updated * 1000).toLocaleString("en-GB", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    b.append(el("small", "", `${when} · ${c.turns} messages`));
+    b.addEventListener("click", () => openChat(c.id));
+    const del = el("button", "del", "✕");
+    del.type = "button";
+    del.title = "Delete this chat (on both computers)";
+    del.setAttribute("aria-label", "Delete " + c.title);
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete "${c.title}"?`)) return;
+      try { await api("/api/conversations/" + c.id, undefined, "DELETE"); } catch {}
+      if (c.id === currentChat) openChat("");
+      loadChats().catch(() => {});
+    });
+    row.append(b, del);
+    return row;
+  }
+  function showChatList() {
+    const q = chatSearch.value.trim().toLowerCase();
+    const shown = allChats.filter(c => !q || c.title.toLowerCase().includes(q) || (c.category || "").toLowerCase().includes(q));
+    if (!shown.length) { chatList.replaceChildren(el("div", "empty", q ? "No chat matches." : "No chats yet.")); return; }
+    // Categories Jarvis gave the chats, the busiest first; new chats wait under "New" until he files them.
+    const groups = new Map();
+    for (const c of shown) {
+      const key = c.category || "New";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    const order = [...groups.keys()].sort((a, b) => (a === "New" ? -1 : b === "New" ? 1 : groups.get(b).length - groups.get(a).length));
+    const nodes = [];
+    for (const key of order) {
+      nodes.push(el("div", "group", key.toUpperCase()));
+      for (const c of groups.get(key)) nodes.push(chatEntry(c));
+    }
+    chatList.replaceChildren(...nodes);
+  }
+  chatSearch.addEventListener("input", showChatList);
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (!hud.classList.contains("work")) setMode(true);
+      chatSearch.focus();
+      chatSearch.select();
+    }
+    if (e.altKey && e.key.toLowerCase() === "w") { e.preventDefault(); setMode(!hud.classList.contains("work")); }
+    if (e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); openChat(""); input.focus(); }
+  });
+
   async function loadChats() {
     const chats = await api("/api/conversations");
+    allChats = chats;
+    showChatList();
     const options = [el("option", "", "New chat")];
     options[0].value = "";
     for (const c of chats) {
@@ -829,6 +1144,7 @@
   async function openChat(id) {
     rememberChat(id);
     chatSelect.value = id;
+    showChatList();
     log.replaceChildren();
     window.jarvisChat(Boolean(id));
     if (!id) return;
@@ -893,7 +1209,7 @@
     const chatAtStart = currentChat;
     let reply, meta = "", failed = false, made = [];
     // A live bubble: the answer as it is written, the tool in use, and STOP. It becomes the answer at the end.
-    const live = el("div", "msg ai live");
+    const live = el("div", "msg ai live md");
     const liveStep = el("div", "step", "Thinking…");
     const liveText = el("div", "partial", "");
     const stop = el("button", "btn stop", "STOP");
@@ -920,9 +1236,10 @@
         else if (task.state === "running") {
           const steps = task.steps || [];
           liveStep.textContent = steps.length ? "⏳ " + steps[steps.length - 1] : "⏳ Writing…";
-          if (task.partial && liveText.textContent !== task.partial) {
+          if (task.partial && liveText.dataset.text !== task.partial) {
             const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-            liveText.textContent = task.partial;
+            liveText.dataset.text = task.partial;
+            liveText.replaceChildren(renderMarkdown(task.partial));
             if (atBottom) log.scrollTop = log.scrollHeight;
           }
         }
@@ -941,7 +1258,16 @@
     live.remove();
     pending--;
     window.jarvisState("speaking");
-    if (reply !== null) addArtifactButtons(say(failed ? "ai warn" : "ai", reply, meta), made);
+    if (reply !== null) {
+      const shown = say(failed ? "ai warn" : "ai", reply, meta);
+      addArtifactButtons(shown, made);
+      if (failed && task && task.state !== "cancelled") {  // a failed answer can be asked again as it was
+        const retry = el("button", "btn", "RETRY");
+        retry.type = "button";
+        retry.addEventListener("click", () => { retry.disabled = true; say("me", text); ask(text, false, files); });
+        (shown.querySelector(".tools") || shown.appendChild(el("div", "tools"))).append(retry);
+      }
+    }
     if (made.length) loadArtifacts();
     // Asked by voice: he answers out loud too, and the orb stays "speaking" until he is done.
     if (spoken && reply && !failed && speakAloud(reply)) return;
@@ -1120,13 +1446,32 @@
     return ids;
   }
 
+  // The box grows with what is typed; Enter sends, Shift+Enter starts a new line.
+  function growInput() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight + 2, window.innerHeight * 0.4) + "px";
+  }
+  input.addEventListener("input", growInput);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      document.getElementById("command").requestSubmit();
+    }
+  });
+  // Who answers: AUTO lets Jarvis choose; anything else goes in front of the request, as if typed.
+  const modelSelect = document.getElementById("model");
+  const MODEL_KEY = "jarvis-model";
+  modelSelect.value = store.get(MODEL_KEY, "");
+  modelSelect.addEventListener("change", () => store.set(MODEL_KEY, modelSelect.value));
+
   document.getElementById("command").addEventListener("submit", (e) => {
     e.preventDefault();
     let text = input.value.trim();
+    if (text && modelSelect.value && !text.startsWith("/")) text = modelSelect.value + " " + text;
     const files = attached;
     if (!text && !files.length) return;
     if (/^\/(folder|trust|untrust)\b/i.test(text)) {  // this chat's working folder, set on the Brain
-      input.value = "";
+      input.value = ""; growInput();
       window.jarvisChat(true);
       say("me", text);
       api("/api/workspace", { command: text, conversation_id: currentChat || null }).then(r => {
@@ -1138,7 +1483,7 @@
     if (!text) text = "Look at the attached file and tell me briefly what it is and what I might want from it.";
     const spoken = heardByVoice;
     heardByVoice = false;
-    input.value = "";
+    input.value = ""; growInput();
     attached = [];
     showAttached();
     window.jarvisChat(true);

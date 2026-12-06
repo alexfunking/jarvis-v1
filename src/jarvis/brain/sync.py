@@ -35,6 +35,10 @@ EVERY_SECONDS: Final = 5 * 60
 PUSH_BATCH: Final = 100
 JOBS_PAGE: Final = 500  # job-finder records per request (jobs carry their descriptions)
 JOBS_PAGES_PER_SYNC: Final = 200  # a cap per collection and direction, so one sync never runs forever
+# What this client asks for and sends per request: about 1 MB of jobs. A 5 MB page over a relayed Tailscale link was
+# cut off now and then (WinError 10054, 6.12.2026); a smaller page fails less and loses less when it does.
+CLIENT_JOBS_PAGE: Final = 100
+RETRIES: Final = 1  # a request cut off in transit is tried once more
 RUNS_PAGE: Final = 1000  # run log lines per request
 ERROR_LOG_SECONDS: Final = 60 * 60
 
@@ -397,9 +401,10 @@ class SyncClient:
         for collection in self._jobs.collections():
             url = f"{self._peer}/sync/v1/jobs/{collection}"
             for _ in range(JOBS_PAGES_PER_SYNC):
-                response = self._http.get(url, params={"cursor": state.jobs_pull.get(collection, ""),
-                                                       "limit": JOBS_PAGE}, headers=self._headers,
-                                          timeout=REQUEST_SECONDS)
+                cursor = state.jobs_pull.get(collection, "")
+                response = self._retrying(lambda: self._http.get(
+                    url, params={"cursor": cursor, "limit": CLIENT_JOBS_PAGE}, headers=self._headers,
+                    timeout=REQUEST_SECONDS))
                 if response.status_code == 404:
                     return merged, sent  # the peer has no job-finder sync yet
                 page = self._json(response)
@@ -410,15 +415,27 @@ class SyncClient:
                 state.jobs_pull[collection] = str(page.get("cursor", ""))
                 state.save(self._state_path)
             for _ in range(JOBS_PAGES_PER_SYNC):
-                records, after = self._jobs.export(collection, state.jobs_push.get(collection, ""), JOBS_PAGE)
+                records, after = self._jobs.export(collection, state.jobs_push.get(collection, ""), CLIENT_JOBS_PAGE)
                 if not records:
                     break
-                self._json(self._http.post(url, headers=self._headers, timeout=REQUEST_SECONDS,
-                                           json={"origin": self._origin, "records": records}))
+                body = {"origin": self._origin, "records": records}
+                self._json(self._retrying(lambda: self._http.post(url, headers=self._headers, timeout=REQUEST_SECONDS,
+                                                                  json=body)))
                 sent += len(records)
                 state.jobs_push[collection] = after
                 state.save(self._state_path)
         return merged, sent
+
+    @staticmethod
+    def _retrying(send: Callable[[], httpx.Response]) -> httpx.Response:
+        """One request, tried again when the connection was cut in transit (the merge on the peer is idempotent)."""
+        for attempt in range(RETRIES + 1):
+            try:
+                return send()
+            except httpx.TransportError:
+                if attempt == RETRIES:
+                    raise
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _json(response: httpx.Response) -> Mapping[str, object]:

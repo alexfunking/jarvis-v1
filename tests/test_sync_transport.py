@@ -175,3 +175,24 @@ def test_sync_settings(tmp_path: Path) -> None:
                 "JARVIS_ORIGIN=phone\n"):
         with pytest.raises(ConfigError):
             Settings.load(_env(tmp_path, bad), {})
+
+
+def test_job_pages_are_small_and_a_cut_connection_is_retried_once(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            raise httpx.ReadError("[WinError 10054] connection reset")
+        return httpx.Response(200, json={"ok": True})
+
+    client = sync.SyncClient(PEER, SYNC, "laptop", ConversationStore(origin="laptop"), tmp_path / "s.json",
+                             http=httpx.Client(transport=httpx.MockTransport(flaky)))
+    answer = client._retrying(lambda: client._http.get(PEER + "/sync/v1/hello"))
+    assert answer.status_code == 200 and len(calls) == 2
+    always_down = sync.SyncClient(PEER, SYNC, "laptop", ConversationStore(origin="laptop"), tmp_path / "t.json",
+                                  http=httpx.Client(transport=httpx.MockTransport(
+                                      lambda r: (_ for _ in ()).throw(httpx.ReadError("reset")))))
+    with pytest.raises(httpx.ReadError):
+        always_down._retrying(lambda: always_down._http.get(PEER + "/sync/v1/hello"))
+    assert sync.CLIENT_JOBS_PAGE <= 100 < sync.JOBS_PAGE

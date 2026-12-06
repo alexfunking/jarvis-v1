@@ -191,3 +191,10 @@ def test_page_needs_no_token() -> None:
     assert "Jarvis" in response.text
     assert client.get("/manifest.webmanifest").json()["display"] == "standalone"
     assert client.get("/icon.svg").headers["content-type"].startswith("image/svg+xml")
+
+
+def test_the_inbox_is_empty_until_job_finder_is_set_up_here(tmp_path: Path) -> None:
+    from jarvis.brain import inbox
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "jobs.db").write_bytes(b"")  # synced from the other computer, no priorities.txt yet
+    assert inbox.job_matches(tmp_path) == []

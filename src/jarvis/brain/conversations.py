@@ -68,6 +68,8 @@ class Conversation:
     origin: str = ""
     deleted_at: float | None = None  # a tombstone: the chat was deleted on one of the computers
     changed: float = 0.0  # this computer's clock at the last change (the sync cursor); never synced
+    category: str = ""  # set by Jarvis (TaskQueue.categorize_idle) or the user; synced, the later one wins
+    category_at: float = 0.0
 
     @property
     def reviewed_turns(self) -> int:
@@ -84,7 +86,8 @@ class Conversation:
         return self.turns[self.claude_turns:] if self.session_id else self.turns
 
     def summary(self) -> dict[str, object]:
-        return {"id": self.id, "title": self.title, "updated": self.updated, "turns": len(self.turns)}
+        return {"id": self.id, "title": self.title, "updated": self.updated, "turns": len(self.turns),
+                "category": self.category}
 
     def to_json(self) -> dict[str, object]:
         return {**self.summary(), "messages": [asdict(turn) for turn in self.turns]}
@@ -92,7 +95,8 @@ class Conversation:
     def to_sync(self) -> dict[str, object]:
         """What the other computer gets: everything but this computer's session and cursor."""
         return {"id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
-                "origin": self.origin, "deleted_at": self.deleted_at, "turns": [asdict(t) for t in self.turns]}
+                "origin": self.origin, "deleted_at": self.deleted_at, "turns": [asdict(t) for t in self.turns],
+                "category": self.category, "category_at": self.category_at}
 
     def transcript_name(self) -> str:
         return f"{time.strftime('%Y-%m-%d', time.localtime(self.created))} {self.id}.md"
@@ -106,6 +110,9 @@ class Conversation:
             failed = " (failed)" if not turn.ok else ""
             lines += [f"## {who}, {when}{failed}", "", turn.text, ""]
         return "\n".join(lines)
+
+
+MAX_CATEGORY = 40
 
 
 def title_for(prompt: str) -> str:
@@ -139,6 +146,9 @@ def merge(local: Conversation | None, remote: Mapping[str, object]) -> Conversat
         mine = turns.get(theirs.turn_id)
         turns[theirs.turn_id] = theirs if mine is None else replace(mine, reviewed=mine.reviewed or theirs.reviewed)
     newer_title = str(remote.get("title", "")) if remote_updated > local.updated else local.title
+    remote_category_at = remote.get("category_at")
+    if isinstance(remote_category_at, (int, float)) and remote_category_at > local.category_at:
+        local = replace(local, category=str(remote.get("category", ""))[:MAX_CATEGORY], category_at=float(remote_category_at))
     return replace(local, title=newer_title or local.title, updated=max(local.updated, remote_updated),
                    turns=tuple(sorted(turns.values(), key=lambda t: (t.at, t.turn_id))),
                    origin=local.origin or str(remote.get("origin", "")))
@@ -309,6 +319,35 @@ class ConversationStore:
                 return
             self._items[conversation_id] = replace(conversation, turns=marked, changed=self._now())
             self._save()
+
+    def set_category(self, conversation_id: str, category: str, at: float | None = None) -> bool:
+        """File a chat under a category (an empty one takes it out); False for an unknown or deleted chat."""
+        clean = " ".join(category.split())[:MAX_CATEGORY]
+        with self._lock:
+            found = self._items.get(conversation_id)
+            if found is None or found.deleted_at is not None:
+                return False
+            if found.category == clean:
+                return True
+            updated = replace(found, category=clean, category_at=at if at is not None else time.time(),
+                              changed=self._now())
+            self._items[conversation_id] = updated
+            self._save()
+            return True
+
+    def uncategorized(self, idle_since: float, limit: int = 20) -> list[Conversation]:
+        """This computer's chats with turns but no category, quiet since `idle_since`, oldest first."""
+        with self._lock:
+            items = [c for c in self._items.values()
+                     if c.deleted_at is None and not c.category and c.turns and c.origin == self.origin
+                     and c.updated <= idle_since]
+        return sorted(items, key=lambda c: c.updated)[:limit]
+
+    def categories(self) -> list[str]:
+        """The categories in use, most chats first."""
+        with self._lock:
+            names = [c.category for c in self._items.values() if c.deleted_at is None and c.category]
+        return sorted(set(names), key=lambda n: (-names.count(n), n))
 
     def delete(self, conversation_id: str) -> bool:
         """A tombstone, so the other computer deletes its copy too instead of bringing it back."""

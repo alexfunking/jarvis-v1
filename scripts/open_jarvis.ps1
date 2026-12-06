@@ -27,7 +27,13 @@ if ($NoOpen) { if ($up) { Write-Output "Brain is up at $url" } else { Write-Outp
 
 $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
           "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($edge) { Start-Process $edge -ArgumentList "--app=$url" } else { Start-Process $url }
+# Signed in already: the page takes the token from the address fragment (never sent to a server) and drops it.
+$open = $url
+if (Test-Path $envFile) {
+    $tokenLine = Select-String -Path $envFile -Pattern '^\s*JARVIS_TOKEN\s*=\s*(.+?)\s*$' | Select-Object -First 1
+    if ($tokenLine) { $open = $url + '#token=' + [Uri]::EscapeDataString($tokenLine.Matches[0].Groups[1].Value.Trim('"', "'")) }
+}
+if ($edge) { Start-Process $edge -ArgumentList "--app=$open" } else { Start-Process $open }
 if (-not $up) {
     # The page shows OFFLINE; this says why, without the user digging through logs.
     Add-Type -AssemblyName PresentationFramework
