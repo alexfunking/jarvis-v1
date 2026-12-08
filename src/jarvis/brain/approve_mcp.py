@@ -20,7 +20,8 @@ import httpx
 from mcp.server import MCPServer
 
 from jarvis.brain.approvals import (APPROVAL_TIMEOUT_SECONDS, CANCEL_ROUTINE_TOOL_NAME, LIST_ROUTINES_TOOL_NAME,
-                                    PROPOSE_TOOL_NAME, SCHEDULE_TOOL_NAME, SERVER_NAME, TOOL_NAME, deny)
+                                    MAKE_FILE_TOOL_NAME, PROPOSE_TOOL_NAME, SCHEDULE_TOOL_NAME, SERVER_NAME,
+                                    TOOL_NAME, deny)
 
 
 def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
@@ -76,6 +77,13 @@ def routines_call(url: str, secret: str, payload: Mapping[str, object], client: 
                      client)
 
 
+def make_file_call(url: str, secret: str, source: str, fmt: str, client: httpx.Client | None = None) -> str:
+    if not url or not secret:
+        return "Files cannot be made here: changes are off on this computer."
+    return ask_brain(url, secret, {"source": source, "format": fmt}, 150,
+                     "The Jarvis Brain could not be asked; no file was made.", client)
+
+
 def brain_route(approval_url: str, route: str) -> str:
     """Another route on the same Brain as the approval route."""
     return approval_url.rsplit("/api/", 1)[0] + route
@@ -95,7 +103,8 @@ def write_config(path: Path, url: str, secret: str, python: str,
             "command": python, "args": ["-m", "jarvis.brain.approve_mcp"],
             "env": {"JARVIS_APPROVAL_URL": url, "JARVIS_APPROVAL_SECRET": secret,
                     "JARVIS_MCP_PROPOSE_URL": propose_url(url),
-                    "JARVIS_ROUTINES_URL": brain_route(url, "/api/routines/tool")},
+                    "JARVIS_ROUTINES_URL": brain_route(url, "/api/routines/tool"),
+                    "JARVIS_FILES_URL": brain_route(url, "/api/files/make")},
         }
     servers.update(extra or {})
     config = {"mcpServers": servers}
@@ -143,6 +152,15 @@ def build_server() -> MCPServer:
     def cancel_routine(id: str) -> str:
         """Cancel one routine by its id (from list_routines)."""
         return routines_call(routines_url, secret, {"action": "cancel", "id": id})
+
+    files_url = os.environ.get("JARVIS_FILES_URL", "")
+
+    @server.tool(name=MAKE_FILE_TOOL_NAME, structured_output=False)
+    def make_file(source: str, format: str) -> str:
+        """Make a Word, Excel, PowerPoint or PDF file from one of your artifacts. source: the artifact's file
+        name, a .md (or, for a PDF only, an .html) in the artifacts folder. format: docx, xlsx, pptx or pdf. The
+        file is written next to it with the same name and offered to the user as a download."""
+        return make_file_call(files_url, secret, source, format)
 
     return server
 

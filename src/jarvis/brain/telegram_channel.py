@@ -28,6 +28,7 @@ from typing import Final
 
 import httpx
 
+from jarvis.brain.artifacts import file_path as artifact_file
 from jarvis.brain import uploads
 from jarvis.brain.approvals import PENDING, ApprovalStore
 from jarvis.brain.mcps import McpRegistry, summary_lines
@@ -104,6 +105,19 @@ class BotApi:
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         self.call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
 
+    def send_document(self, chat_id: str, path: Path, caption: str = "") -> None:
+        """A file Jarvis made (docx, xlsx, pptx, pdf), as a Telegram document."""
+        try:
+            with path.open("rb") as handle:
+                response = self._http.post(f"{self._base}/sendDocument", data={"chat_id": chat_id, "caption": caption},
+                                           files={"document": (path.name, handle)}, timeout=120)
+            data = response.json()
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            raise TelegramError(0, type(exc).__name__) from exc  # never the URL: it holds the token
+        if not isinstance(data, dict) or not data.get("ok"):
+            raise TelegramError(response.status_code, str(data.get("description", "") if isinstance(data, dict)
+                                                           else "")[:200])
+
     def typing(self, chat_id: str) -> None:
         self.call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
@@ -169,7 +183,9 @@ class TelegramChannel:
                  sleep: Callable[[float], None] = time.sleep, background: bool = True,
                  transcriber: Transcriber | None = None, voice_dir: Path | None = None,
                  mcps: McpRegistry | None = None, routines: RoutineStore | None = None,
-                 uploads_dir: Path | None = None, workspaces: Workspaces | None = None) -> None:
+                 uploads_dir: Path | None = None, workspaces: Workspaces | None = None,
+                 artifacts_dir: Path | None = None) -> None:
+        self._artifacts = artifacts_dir
         self._workspaces = workspaces
         self._uploads = uploads_dir
         self._mcps = mcps
@@ -378,10 +394,18 @@ class TelegramChannel:
             self._api.send(self._chat, "Still working after 70 minutes; the answer will be in the HUD.")
             return
         answer = current.answer or "Done."
-        if current.artifacts:
-            answer += "\n\nArtifacts (open them in the HUD): " + ", ".join(current.artifacts)
+        files = [path for name in current.artifacts
+                 if self._artifacts is not None and (path := artifact_file(self._artifacts, name)) is not None]
+        pages = [name for name in current.artifacts if not any(f.name == name for f in files)]
+        if pages:
+            answer += "\n\nArtifacts (open them in the HUD): " + ", ".join(pages)
         for piece in chunks(answer):
             self._api.send(self._chat, piece)
+        for path in files:  # Word, Excel, PowerPoint, PDF: the file itself
+            try:
+                self._api.send_document(self._chat, path)
+            except TelegramError as exc:
+                self._api.send(self._chat, f"I made {path.name} but could not send it here ({exc}); it is in the HUD.")
 
     # ---- approvals as buttons ---------------------------------------------------------------------------------
     def push_approvals(self) -> None:

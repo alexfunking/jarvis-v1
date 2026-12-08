@@ -23,8 +23,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Final
 
-KINDS: Final = {".html": "html", ".svg": "svg", ".md": "markdown"}
-NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}\.(html|svg|md)$")
+KINDS: Final = {".html": "html", ".svg": "svg", ".md": "markdown",
+                ".docx": "docx", ".xlsx": "xlsx", ".pptx": "pptx", ".pdf": "pdf"}
+FILE_KINDS: Final = frozenset({"docx", "xlsx", "pptx", "pdf"})  # made by documents.py; downloaded, not shown
+NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}\.(html|svg|md|docx|xlsx|pptx|pdf)$")
+FILE_MAX_BYTES: Final = 50_000_000
 MAX_BYTES: Final = 2_000_000
 TITLE_RE: Final = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 HEADING_RE: Final = re.compile(r"^#\s+(.+)$", re.MULTILINE)
@@ -103,7 +106,7 @@ def live_instructions(pages: list[LivePage]) -> str:
 class Artifact:
     name: str  # the file name, like "job-search-report.html"
     title: str
-    kind: str  # "html", "svg" or "markdown"
+    kind: str  # "html", "svg", "markdown", or a file to download: "docx", "xlsx", "pptx", "pdf"
     size: int
     updated: float
 
@@ -111,9 +114,24 @@ class Artifact:
         return asdict(self)
 
 
-def instructions(folder: Path) -> str:
+FILE_INSTRUCTIONS: Final = (
+    "Files: when the user wants a Word, Excel, PowerPoint or PDF file, or one would serve them better than a page "
+    "(something to submit, print, send or edit in Office), write the content as a Markdown artifact first and then "
+    "call the make_file tool with that artifact's name and the format docx, xlsx, pptx or pdf; the file is made next "
+    "to it under the same name, and the interface gives the user a download button. Word: headings, lists, tables, "
+    "bold, links; a line of three dashes starts a new page. Excel: every Markdown table becomes a sheet named by "
+    "the heading above it; write plain numbers, percents, money like 4,500 or 12.50 dollars as written, ISO dates, "
+    "and formulas starting with an equals sign using cell references (A1, B2:B9). PowerPoint: a level 1 or 2 "
+    "heading or a line of three dashes starts a slide, the heading is its title, keep each slide to a few short "
+    "bullets or one table, and a paragraph starting with Notes: becomes the speaker notes. PDF: from a Markdown "
+    "artifact (equations are typeset, so prefer PDF for math) or from an HTML artifact for a designed page. Hebrew "
+    "is set right to left by itself. To change a file, edit its Markdown and call make_file again. In Word and "
+    "PowerPoint equations stay as LaTeX text, so for math-heavy work make a PDF.")
+
+
+def instructions(folder: Path, files: bool = False) -> str:
     """For the system prompt; no quotes, ampersands, angle brackets or percent signs (a cmd.exe line)."""
-    return (
+    return (FILE_INSTRUCTIONS + " " if files else "") + (
         f"Artifacts: when an answer works better as a page than as chat text, such as a report, a comparison "
         f"table, a chart, a plan, a checklist or a small interactive tool, make it an artifact: one file in "
         f"{folder}, named in short kebab-case ending in .html, .svg or .md. You may write there without asking. "
@@ -153,15 +171,19 @@ def list_artifacts(folder: Path, builtin: Path | None = None) -> list[Artifact]:
     own = {p.name for p in _files(folder)}
     for path in [*_files(folder), *(p for p in _files(builtin) if p.name not in own)] if builtin else _files(folder):
         stat = path.stat()
+        kind = KINDS[path.suffix]
+        if kind in FILE_KINDS:
+            items.append(Artifact(path.name, path.name, kind, stat.st_size, stat.st_mtime))
+            continue
         head = path.read_text(encoding="utf-8", errors="replace")[:20000] if stat.st_size <= MAX_BYTES else ""
-        items.append(Artifact(path.name, _title(path, head), KINDS[path.suffix], stat.st_size, stat.st_mtime))
+        items.append(Artifact(path.name, _title(path, head), kind, stat.st_size, stat.st_mtime))
     return sorted(items, key=lambda a: a.updated, reverse=True)
 
 
 def read_artifact(folder: Path, name: str, builtin: Path | None = None) -> tuple[Artifact, str] | None:
     """The artifact and its text (Jarvis's own first, then a built-in page); None for a bad or unknown name, or a
     file that is too large."""
-    if not NAME_RE.match(name):
+    if not NAME_RE.match(name) or KINDS[Path(name).suffix] in FILE_KINDS:
         return None
     path = folder / name
     if not path.is_file() and builtin is not None:
@@ -171,6 +193,14 @@ def read_artifact(folder: Path, name: str, builtin: Path | None = None) -> tuple
     text = path.read_text(encoding="utf-8", errors="replace")
     stat = path.stat()
     return Artifact(name, _title(path, text), KINDS[path.suffix], stat.st_size, stat.st_mtime), text
+
+
+def file_path(folder: Path, name: str) -> Path | None:
+    """A made file (docx, xlsx, pptx, pdf) to download; None for any other name."""
+    if not NAME_RE.match(name) or KINDS[Path(name).suffix] not in FILE_KINDS:
+        return None
+    path = folder / name
+    return path if path.is_file() and path.stat().st_size <= FILE_MAX_BYTES else None
 
 
 def snapshot(folder: Path | None) -> dict[str, tuple[float, int]]:

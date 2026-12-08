@@ -1034,6 +1034,44 @@
   viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && viewer.classList.contains("open")) closeViewer(); });
 
+  // Made files (Word, Excel, PowerPoint, PDF: documents.py) are downloaded, not shown. On the computer the Brain
+  // runs on, OPEN has the Brain open the file in its own program (Word, Excel…).
+  const FILE_KINDS = new Set(["docx", "xlsx", "pptx", "pdf"]);
+  const isFile = (name) => FILE_KINDS.has(String(name).split(".").pop().toLowerCase());
+  const brainHere = () => base === "" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+  async function downloadFile(name) {
+    try {
+      const r = await fetch(base + "/api/artifacts/" + encodeURIComponent(name) + "/file",
+                            { headers: { Authorization: "Bearer " + getToken() } });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) { say("ai warn", `I couldn't download ${name} (${err.message}).`); }
+  }
+  async function openFile(name) {
+    try { await api("/api/artifacts/" + encodeURIComponent(name) + "/open", {}); }
+    catch (err) { if (err.message !== "unauthorized") say("ai warn", `I couldn't open ${name} (${err.message}).`); }
+  }
+  function artifactButtons(name, labelled) {
+    const make = (text, title, action) => {
+      const b = el("button", "btn", labelled ? text + " " + name : text);
+      b.type = "button";
+      b.title = title;
+      b.addEventListener("click", action);
+      return b;
+    };
+    if (!isFile(name)) return [make("OPEN", "Show it here", () => openArtifact(name))];
+    const buttons = [make("⬇", "Download " + name, () => downloadFile(name))];
+    if (brainHere()) buttons.unshift(make("OPEN", "Open it in its program on this computer", () => openFile(name)));
+    return buttons;
+  }
+
   async function loadArtifacts() {
     const box = document.getElementById("artifacts");
     let list;
@@ -1049,22 +1087,18 @@
       left.style.minWidth = "0";
       const when = new Date(a.updated * 1000).toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit" });
       left.append(el("div", "k", a.title), el("div", "s", `${a.kind} · ${when}`));
-      const open = el("button", "btn", "OPEN");
-      open.type = "button";
-      open.addEventListener("click", () => openArtifact(a.name));
-      r.append(left, open);
+      const actions = el("div", "");
+      actions.style.display = "flex";
+      actions.style.gap = "4px";
+      actions.append(...artifactButtons(a.name, false));
+      r.append(left, actions);
       return r;
     }));
   }
   function addArtifactButtons(div, names) {
     if (!div || !names || !names.length) return;
     const row = el("div", "made");
-    for (const name of names) {
-      const b = el("button", "btn", "OPEN " + name);
-      b.type = "button";
-      b.addEventListener("click", () => openArtifact(name));
-      row.appendChild(b);
-    }
+    for (const name of names) row.append(...artifactButtons(name, true));
     div.appendChild(row);
   }
   // The log grows while the orb rises; keep the newest message in view.

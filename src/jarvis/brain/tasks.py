@@ -41,7 +41,7 @@ from typing import Final, Protocol, runtime_checkable
 
 from jarvis.brain import connectors as connector_mod
 from jarvis.brain import limits
-from jarvis.brain.approvals import PROMPT_TOOL, PROPOSE_TOOL, ROUTINE_TOOLS
+from jarvis.brain.approvals import MAKE_FILE_TOOL, PROMPT_TOOL, PROPOSE_TOOL, ROUTINE_TOOLS
 from jarvis.brain.mcps import MCPS_DIR, McpRegistry, RunMcps
 from jarvis.brain.artifacts import LivePage, live_instructions
 from jarvis.brain.artifacts import allow_rule as artifact_rule
@@ -597,6 +597,9 @@ class ClaudeCode:
         routines = workshop and changes and self.approvals_config is not None
         if routines:
             allowed += ROUTINE_TOOLS  # setting a routine is free; what it does later still asks
+        files = routines and artifacts is not None
+        if files:
+            allowed.append(MAKE_FILE_TOOL)  # a file from his own artifact, made by the Brain
         allowed += [*web, *mcp_tools]  # web reading and MCP tools such as ask_gemini, without an approval
         workspace = workspace if workshop else None
         if workspace is not None and workspace.trusted and changes:
@@ -616,7 +619,7 @@ class ClaudeCode:
             args += ["--plugin-dir", str(skills)]
         args += session
         parts = (self.instructions, TEAM_INSTRUCTIONS if team else "", SKILL_INSTRUCTIONS if skills else "",
-                 artifact_instructions(artifacts) if artifacts else "", self.mcp_instructions if mcp_tools else "",
+                 artifact_instructions(artifacts, files) if artifacts else "", self.mcp_instructions if mcp_tools else "",
                  WEB_INSTRUCTIONS if web else "", own_mcps.instructions if own_mcps is not None else "",
                  ROUTINE_INSTRUCTIONS if routines else "",
                  workspace_instructions(workspace, changes) if workspace is not None else "",

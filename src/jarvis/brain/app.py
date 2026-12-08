@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import secrets
 import sys
 import threading
@@ -37,6 +38,7 @@ from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status,
                           watchdog)
 from jarvis.brain import artifacts as artifact_store
 from jarvis.brain import daily as daily_mod
+from jarvis.brain import documents as documents_mod
 from jarvis.brain import routines as routines_mod
 from jarvis.brain import ears as ears_mod
 from jarvis.brain import tts as tts_mod
@@ -234,6 +236,12 @@ class ApprovalAsk(BaseModel):
 
 class ApprovalAnswer(BaseModel):
     approve: bool
+
+
+class MakeFile(BaseModel):
+    """From the make_file tool (approve_mcp.py)."""
+    source: str = Field(max_length=100)
+    format: str = Field(max_length=10)
 
 
 class RoutineCall(BaseModel):
@@ -652,6 +660,39 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such artifact")
         return found
 
+    @app.get("/api/artifacts/{name}/file", dependencies=[Depends(require_token)])
+    def download_artifact(name: str) -> FileResponse:
+        """A made file (docx, xlsx, pptx, pdf) as a download."""
+        path = None if artifacts_dir is None else artifact_store.file_path(artifacts_dir, name)
+        if path is None:
+            raise HTTPException(status_code=404, detail="no such file")
+        return FileResponse(path, filename=name, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/artifacts/{name}/open", dependencies=[Depends(require_token)])
+    def open_file(name: str) -> dict[str, bool]:
+        """Open a made file in its own program on this computer (the HUD offers it only on the Brain's computer)."""
+        path = None if artifacts_dir is None else artifact_store.file_path(artifacts_dir, name)
+        if path is None:
+            raise HTTPException(status_code=404, detail="no such file")
+        if not hasattr(os, "startfile"):
+            raise HTTPException(status_code=501, detail="opening files works on Windows only")
+        os.startfile(path)  # Word, Excel, PowerPoint or the PDF viewer; our own files, no macros
+        return {"opened": True}
+
+    @app.post("/api/files/make", dependencies=[Depends(require_approval_secret)])
+    def make_file(request: MakeFile) -> dict[str, str]:
+        """Jarvis's make_file tool: a Word, Excel, PowerPoint or PDF file from one of his artifacts."""
+        if artifacts_dir is None:
+            return {"text": "Files cannot be made here: this Brain keeps no artifacts."}
+        try:
+            out = documents_mod.make(artifacts_dir, request.source, request.format)
+        except documents_mod.FileError as exc:
+            return {"text": f"No file was made: {exc}."}
+        except Exception as exc:  # noqa: BLE001 - a library choked on the content; Jarvis can simplify it
+            return {"text": f"No file was made: the {request.format} writer failed ({type(exc).__name__}: {exc})."}
+        return {"text": f"Made {out.name} ({max(1, out.stat().st_size // 1024)} KB). The user sees it with a download "
+                        "button; name the file in your answer."}
+
     @app.get("/api/artifacts/{name}", dependencies=[Depends(require_token)])
     def get_artifact(name: str) -> dict[str, object]:
         artifact, content = find_artifact(name)
@@ -936,7 +977,8 @@ def main() -> int:
         channel = TelegramChannel(BotApi(settings.jarvis_telegram_token), settings.jarvis_telegram_chat_id, queue,
                                   settings.data_dir / "telegram.json", approval_store, listen,
                                   transcriber=hear, voice_dir=voice_dir, mcps=agent.mcps,
-                                  routines=routine_store, uploads_dir=uploads_dir, workspaces=queue.workspaces)
+                                  routines=routine_store, uploads_dir=uploads_dir, workspaces=queue.workspaces,
+                                  artifacts_dir=artifact_folder(settings))
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
