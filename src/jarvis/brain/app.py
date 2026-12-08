@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
                           watchdog)
 from jarvis.brain import artifacts as artifact_store
+from jarvis.brain import browser as browser_mod
 from jarvis.brain import daily as daily_mod
 from jarvis.brain import documents as documents_mod
 from jarvis.brain import routines as routines_mod
@@ -45,6 +46,7 @@ from jarvis.brain import tts as tts_mod
 from jarvis.brain import workspace as workspace_mod
 from jarvis.brain.config import ConfigError, Settings
 from jarvis.brain.conversations import ConversationStore, Turn
+from jarvis.brain.gemini import QuotaBucket
 from jarvis.brain.local import OllamaChat
 from jarvis.brain.pairing import PairCodes
 
@@ -118,10 +120,80 @@ def usage_check(info: dict[str, object] | None) -> status.Check:
     return status.Check("Claude usage", ok, " · ".join(parts) or str(info.get("status", "?")))
 
 
+class UsageMemory:
+    """Claude's last usage report, kept in a file so a restart does not lose it.
+
+    A window whose own reset time has passed no longer says anything about now, so it is dropped: its row
+    shows a dash until the next request reports it again.
+    """
+
+    def __init__(self, path: Path, latest: Callable[[], dict[str, object] | None],
+                 clock: Callable[[], float] = time.time) -> None:
+        self._path = path
+        self._latest = latest
+        self._clock = clock
+        self._saved: dict[str, object] | None = None
+
+    def __call__(self) -> dict[str, object] | None:
+        info = self._latest()
+        if info is not None:
+            if info != self._saved:
+                self._saved = info
+                try:
+                    self._path.write_text(json.dumps(info), encoding="utf-8")
+                except OSError:
+                    pass
+        else:
+            info = self._saved or self._load()
+        return self._without_expired(info) if info else None
+
+    def _load(self) -> dict[str, object] | None:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        self._saved = data if isinstance(data, dict) else None
+        return self._saved
+
+    def _without_expired(self, info: dict[str, object]) -> dict[str, object]:
+        windows = info.get("unifiedWindows")
+        if not isinstance(windows, dict):
+            return info
+        alive = {
+            name: window for name, window in windows.items()
+            if not (isinstance(window, dict) and isinstance(window.get("resetsAt"), (int, float))
+                    and window["resetsAt"] < self._clock())
+        }
+        return {**info, "unifiedWindows": alive}
+
+
+def weekly_check(info: dict[str, object] | None) -> status.Check:
+    """Claude's 7-day window, when the last run reported it: "38% of 7 d"."""
+    windows = info.get("unifiedWindows") if info else None
+    week = windows.get("seven_day") if isinstance(windows, dict) else None
+    used = week.get("utilization") if isinstance(week, dict) else None
+    if not isinstance(used, (int, float)):
+        return status.Check("Claude weekly usage", True, "not reported yet")
+    return status.Check("Claude weekly usage", used < 0.9, f"{round(used * 100)}% of 7 d")
+
+
+def gemini_checks(buckets: Sequence[QuotaBucket]) -> list[status.Check]:
+    """The Gemini plan's quota windows from `agy usage`: "10% of 7 d" (used, not remaining); none until read."""
+    names = {"five_hour": ("Gemini usage", "5 h"), "weekly": ("Gemini weekly usage", "7 d")}
+    checks = []
+    for bucket in buckets:
+        if bucket.window in names:
+            used = 1 - bucket.remaining
+            name, span = names[bucket.window]
+            checks.append(status.Check(name, used < 0.9, f"{round(used * 100)}% of {span}"))
+    return checks
+
+
 def live_status(
     settings: Settings, queue: tasks.TaskQueue | None = None, daily: brief.DailyBrief | None = None,
     sync_client: sync.SyncClient | None = None,
     usage: Callable[[], dict[str, object] | None] | None = None,
+    gemini_quota: Callable[[], list[QuotaBucket]] | None = None,
 ) -> StatusSource:
     def sync_checks() -> list[status.Check]:
         return [sync_check(sync_client.last)] if sync_client is not None else []
@@ -137,7 +209,8 @@ def live_status(
         return status.Status(
             checks=[
                 status.Check(f"{settings.origin.capitalize()} (Brain)", True, "online"),
-                *([usage_check(usage())] if usage is not None else []),
+                *([usage_check(usage()), weekly_check(usage())] if usage is not None else []),
+                *(gemini_checks(gemini_quota()) if gemini_quota is not None else []),
                 status.tailscale_check(),
                 status.service_check("SSH", "sshd"),
                 status.ollama_check(),
@@ -244,6 +317,14 @@ class MakeFile(BaseModel):
     format: str = Field(max_length=10)
 
 
+class BrowserCall(BaseModel):
+    """From the browser tools (approve_mcp.py)."""
+    action: str = Field(pattern=r"^(open|read|screenshot|click|type|choose|press)$")
+    url: str = Field(default="", max_length=2000)
+    ref: int | None = Field(default=None, ge=1, le=10_000)
+    text: str = Field(default="", max_length=browser_mod.MAX_TYPED)
+
+
 class RoutineCall(BaseModel):
     """From the schedule, list_routines and cancel_routine tools (approve_mcp.py)."""
     action: str = Field(pattern=r"^(add|list|cancel)$")
@@ -295,6 +376,8 @@ def create_app(
     voice_dir: Path | None = None,
     speaker: Callable[[str], bytes] | None = None,
     ears: ears_mod.Ears | None = None,
+    browser: browser_mod.Browser | None = None,
+    beta: bool = False,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -348,7 +431,7 @@ def create_app(
     @app.get("/api/role", dependencies=[Depends(require_token)])
     def get_role() -> dict[str, object]:
         # With sync on, chats reach the other computer by sync, so the page does not move them itself.
-        return {"role": role, "primary": primary_url, "sync": sync_on}
+        return {"role": role, "primary": primary_url, "sync": sync_on, "beta": beta}
 
     brief_lock = threading.Lock()
 
@@ -506,8 +589,8 @@ def create_app(
     def workspace_command(request: WorkspaceCommand) -> dict[str, object]:
         """/folder, /trust, /untrust for a chat (a new one when none is given)."""
         if task_queue.workspaces is None or not workspace_mod.is_command(request.command):
-            raise HTTPException(status_code=400, detail="working folders are off here, or that is not /folder, /trust "
-                                                        "or /untrust")
+            raise HTTPException(status_code=400, detail="working folders are off here, or that is not /folder, /trust, "
+                                                        "/untrust or /beta")
         cid = request.conversation_id
         if cid is None:
             cid = task_queue.conversations.create("Folder: " + request.command.partition(" ")[2][-60:]).id
@@ -693,6 +776,40 @@ def create_app(
         return {"text": f"Made {out.name} ({max(1, out.stat().st_size // 1024)} KB). The user sees it with a download "
                         "button; name the file in your answer."}
 
+    def browser_action(chosen: browser_mod.Browser, request: BrowserCall) -> str:
+        """Click, type, choose or press: the user approves what the page shows first, then it is done."""
+        browser_mod.check_action(request.action, request.ref, request.text)
+        target = chosen.target(request.action, request.ref)
+        summary, detail = browser_mod.summarize(request.action, target, request.text)
+        approval = store().open_custom(f"mcp__jarvis__browser_{request.action}", summary, detail)
+        state = store().wait(approval.id)
+        if state == approvals.REJECTED:
+            return ("The user rejected this browser step, so it was not done. Do not try it another way; say what "
+                    "you could not do and ask how to continue.")
+        if state != approvals.APPROVED:
+            return "The user did not answer in time, so this browser step was not done. Say so in your answer."
+        page = chosen.act(request.action, request.ref, request.text, target)
+        return f"Done: {summary}.\n\n{page.render()}"
+
+    @app.post("/api/browser/tool", dependencies=[Depends(require_approval_secret)])
+    def browser_tool(request: BrowserCall) -> dict[str, str]:
+        """Jarvis's browser tools: open a page, read the current one, or take a screenshot (into uploads, which
+        his runs may Read)."""
+        if browser is None:
+            return {"text": "The browser is off on this computer (JARVIS_BROWSER=0)."}
+        try:
+            if request.action in browser_mod.ACTIONS:
+                return {"text": browser_action(browser, request)}
+            if request.action == "open":
+                return {"text": browser.open(request.url).render()}
+            if request.action == "read":
+                return {"text": browser.read().render()}
+            if uploads_dir is None:
+                return {"text": "Screenshots cannot be kept here."}
+            return {"text": f"Screenshot saved: {browser.screenshot(uploads_dir)}. Look at it with Read."}
+        except browser_mod.BrowserError as exc:
+            return {"text": str(exc)}
+
     @app.get("/api/artifacts/{name}", dependencies=[Depends(require_token)])
     def get_artifact(name: str) -> dict[str, object]:
         artifact, content = find_artifact(name)
@@ -751,7 +868,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         instructions=tasks.system_prompt(vault, projects, backup=settings.backup, chats=chats, changes=changes),
         oauth_token=settings.claude_oauth_token,
         memory=memory,
-        memory_writable=not settings.backup,
+        memory_writable=not settings.backup and not settings.beta,  # a beta reads the vault, never writes it
         team_file=team.write_team_file(data / "team.json", extra_tools=(
             *(tasks.WEB_TOOLS if settings.web else ()), *((gemini_mcp.TOOL,) if use_gemini else ()))),
         web=settings.web,
@@ -761,6 +878,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         mcp_instructions=gemini_mod.TOOL_INSTRUCTIONS if use_gemini else "",
         gemini_route=use_gemini,
         connectors=settings.connectors,
+        browser=settings.browser and changes and not settings.backup,
         live=tuple(artifact_store.live_pages(PAGES_DIR)) if vault is not None and not settings.backup else (),
         # Jarvis's own MCP servers from the vault, in the version approved on this computer (not on the backup).
         mcps=mcps.McpRegistry(vault / mcps.MCPS_DIR, data) if vault is not None and not settings.backup else None,
@@ -777,7 +895,9 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
                             log_path=data / "runs.jsonl", local=local, artifacts_dir=artifacts_dir,
                             gemini=gemini_mod.GeminiChat(gemini_cli, memory) if use_gemini else None,
                             hold=limits.ClaudeHold(),
-                            workspaces=None if settings.backup else workspace_mod.Workspaces(data / "workspaces.json"))
+                            workspaces=None if settings.backup else workspace_mod.Workspaces(
+                                data / "workspaces.json",
+                                beta_dir=None if settings.beta else ROOT.parent / f"{ROOT.name}-beta"))
     return queue, agent
 
 
@@ -903,13 +1023,13 @@ def main() -> int:
     uploads_dir = settings.data_dir / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     uploads.clean(uploads_dir)
-    if not settings.backup and settings.vault_dir is not None:
+    if not settings.backup and not settings.beta and settings.vault_dir is not None:
         threading.Thread(target=_review_forever, args=(queue,), daemon=True).start()
     daily = _daily_brief(settings, queue, agent)
     # Sync with the other computer: its own listener on the Tailscale address, its own token (sync.py).
     sync_client = None
     markers = daily_mod.DailyMarkers(settings.data_dir / "daily.json", settings.origin)
-    routine_store = None if settings.backup else routines_mod.RoutineStore(settings.data_dir / "routines.json",
+    routine_store = None if settings.backup or settings.beta else routines_mod.RoutineStore(settings.data_dir / "routines.json",
                                                                           settings.origin)
     if settings.sync:
         jobs = sync.JobFinderData.at(settings.jobfinder_dir) if (settings.jobfinder_dir / "pyproject.toml").exists() \
@@ -932,7 +1052,7 @@ def main() -> int:
         return sync_client.last is not None and not sync_client.last.reachable
 
     # The watchdog (R2): alerts on Telegram, a check every 5 minutes, and the usage limit and login events.
-    to_telegram = _alert_sender(settings)
+    to_telegram = (lambda text: None) if settings.beta else _alert_sender(settings)  # a beta tells nobody
     alerts = watchdog.Alerts(to_telegram, settings.data_dir / "watchdog.json")
     queue.notify = alerts.event
 
@@ -956,7 +1076,8 @@ def main() -> int:
         daily_ok_today=(lambda: any(m.ok is True for m in markers.today("jobfinder", daily_mod.local_day())))
         if jobfinder_here else None,
         speaks=listen)
-    threading.Thread(target=dog.forever, daemon=True).start()
+    if not settings.beta:
+        threading.Thread(target=dog.forever, daemon=True).start()
     if settings.autoupdate and not settings.backup:
         threading.Thread(target=updater.Updater(ROOT, queue.request_lock, alerts).forever, daemon=True).start()
     # Speech to text with Gemini, for Telegram's voice messages and the app's microphone (WebView2 has no
@@ -970,6 +1091,11 @@ def main() -> int:
     ears = ears_mod.Ears(settings.data_dir, hear) if settings.ears else None
     if ears is not None:
         threading.Thread(target=ears.run_forever, daemon=True).start()
+    # Jarvis's browser (browser.py): Edge opens on the first tool call, only where changes are on.
+    browser = (browser_mod.Browser(settings.data_dir, headless=settings.browser_headless)
+               if settings.browser and approval_secret and not settings.backup else None)
+    if browser is not None:
+        threading.Thread(target=browser.close_idle_forever, daemon=True).start()
     # Telegram (stage T): the desktop reads Jarvis's bot; the laptop only while the desktop is unreachable.
     if settings.jarvis_telegram_token and settings.jarvis_telegram_chat_id:
         from jarvis.brain.telegram_channel import BotApi, TelegramChannel
@@ -982,7 +1108,9 @@ def main() -> int:
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily, sync_client, usage=lambda: agent.rate_limit),
+        live_status(settings, queue, daily, sync_client,
+                    usage=UsageMemory(settings.data_dir / "claude-usage.json", lambda: agent.rate_limit),
+                    gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if hear is not None else None)),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
         (lambda key, name: False) if settings.backup else lambda key, name: inbox.answer(settings.jobfinder_dir, key, name),
         queue,
@@ -1003,6 +1131,8 @@ def main() -> int:
         voice_dir=voice_dir,
         speaker=tts_mod.edge_speaker(settings.voice_en, settings.voice_he) if settings.tts else None,
         ears=ears,
+        browser=browser,
+        beta=settings.beta,
     )
     if daily is not None and daily.configured:
         threading.Thread(target=_brief_forever, args=(daily, brief.parse_time(settings.brief_time),
@@ -1012,7 +1142,11 @@ def main() -> int:
     hosts = ", ".join(f"http://{h}:{settings.port}/" for h in (settings.host, *settings.extra_hosts))
     print(f"Jarvis Brain ({settings.role}, origin {settings.origin}) on {hosts}"
           + (f"; sync on {settings.sync_host}:{settings.sync_port} with {settings.peer_url}" if settings.sync else ""))
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
+    try:
+        uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
+    finally:
+        if browser is not None:
+            browser.close()  # Edge does not outlive the Brain
     return 0
 
 

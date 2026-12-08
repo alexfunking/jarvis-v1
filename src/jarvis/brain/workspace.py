@@ -31,13 +31,26 @@ SAFE_COMMANDS: Final = (
 )
 BLOCKED_PARTS: Final = (".ssh", ".gnupg", "appdata", ".claude", ".aws", ".azure", ".kube", ".config")
 
+# The beta (`/beta`): a test copy of Jarvis next to this checkout, made and run by scripts/beta.ps1 from THIS
+# checkout (never the beta's own copy of the script, which Jarvis may edit there).
+BETA_SCRIPT: Final = Path(__file__).resolve().parents[3] / "scripts" / "beta.ps1"
+BETA_PORT: Final = 8701
+
+
+def beta_command() -> str:
+    """The one command a beta chat runs without asking, followed by -Action reset|start|stop|status."""
+    return f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {BETA_SCRIPT.as_posix()}"
+
 
 @dataclass(frozen=True, slots=True)
 class Workspace:
     folder: Path
     trusted: bool = False
+    beta: bool = False  # the beta copy: trusted, and its script runs without asking
 
     def describe(self) -> str:
+        if self.beta:
+            return f"🧪 beta {self.folder} · runs without asking · http://127.0.0.1:{BETA_PORT}"
         return f"📁 {self.folder}" + (" · trusted" if self.trusted else " · changes ask first")
 
 
@@ -68,27 +81,41 @@ def instructions(workspace: Workspace, changes: bool) -> str:
              "Your own notes stay in the vault as usual.")
     if not changes:
         return where + " Changes are off on this computer, so only read it."
+    if workspace.beta:
+        run = beta_command()
+        return where + (
+            " This is the BETA: a test copy of Jarvis, separate from the real one the user runs. Make every change "
+            "here and never in the real checkout; edits here, the usual build, run and test commands, and the beta "
+            f"script go ahead without asking. The script: `{run} -Action reset` makes the copy afresh from the real "
+            "checkout including its uncommitted work (it erases earlier beta changes), `-Action start` (re)starts "
+            f"the beta Brain on http://127.0.0.1:{BETA_PORT} and opens it for the user, `-Action stop`, "
+            "`-Action status`. The beta Brain reaches nobody (no Telegram, brief, sync, routines) and cannot write "
+            "the vault. Do the user's whole request: change, run the tests (`uv run pytest` from the beta folder), "
+            "start the beta, then say what to look at there. Nothing is committed or copied back to the real "
+            "checkout unless the user asks; anything outside this folder, and any other command, still asks.")
     if workspace.trusted:
         return where + (" The user trusts this folder: edits inside it and the usual build, run and test commands "
                         "go ahead without asking. Anything outside it, or any other command, still asks.")
     return where + " Each change in it waits for the user's approval."
 
 
-def bash_rules() -> list[str]:
-    return [f"Bash({command}:*)" for command in SAFE_COMMANDS]
+def bash_rules(beta: bool = False) -> list[str]:
+    return [f"Bash({command}:*)" for command in SAFE_COMMANDS] + ([f"Bash({beta_command()}:*)"] if beta else [])
 
 
 class Workspaces:
-    """conversation id -> Workspace, in one JSON file."""
+    """conversation id -> Workspace, in one JSON file. `beta_dir` is where `/beta` works (None: no /beta here)."""
 
-    def __init__(self, path: Path | None) -> None:
+    def __init__(self, path: Path | None, beta_dir: Path | None = None) -> None:
         self._path = path
+        self._beta_dir = beta_dir
         self._lock = threading.Lock()
         self._items: dict[str, Workspace] = {}
         if path is not None and path.exists():
             try:
                 for cid, value in json.loads(path.read_text(encoding="utf-8")).items():
-                    self._items[str(cid)] = Workspace(Path(value["folder"]), bool(value.get("trusted")))
+                    self._items[str(cid)] = Workspace(Path(value["folder"]), bool(value.get("trusted")),
+                                                      bool(value.get("beta")))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 self._items = {}
 
@@ -97,7 +124,7 @@ class Workspaces:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({cid: {"folder": str(w.folder), "trusted": w.trusted}
+        tmp.write_text(json.dumps({cid: {"folder": str(w.folder), "trusted": w.trusted, "beta": w.beta}
                                    for cid, w in self._items.items()}, ensure_ascii=False, indent=2),
                        encoding="utf-8")
         tmp.replace(self._path)
@@ -120,6 +147,20 @@ class Workspaces:
         word, _, rest = text.strip().partition(" ")
         word = word.lower()
         current = self.get(conversation_id)
+        if word == "/beta":
+            if self._beta_dir is None:
+                return "There is no beta here (this is the beta itself, or the backup)."
+            if rest.strip().lower() in ("off", "stop", "none"):
+                self.set(conversation_id, None)
+                return ("This chat is out of the beta. The beta copy and its Brain stay as they are; "
+                        "ask me to stop it if you want.")
+            self._beta_dir.mkdir(parents=True, exist_ok=True)  # the script fills it on the first reset
+            beta = Workspace(self._beta_dir.resolve(), trusted=True, beta=True)
+            self.set(conversation_id, beta)
+            return (f"{beta.describe()}. In this chat I work on a test copy of Jarvis: I change it, run its tests "
+                    f"and start it on port {BETA_PORT} without asking you each step, then tell you what to check. "
+                    "Your real Jarvis is not touched. Commands other than build, test and the beta script still ask. "
+                    "/beta off ends it.")
         if word == "/folder":
             if not rest.strip():
                 return current.describe() if current else "No folder for this chat. /folder <path> sets one."
@@ -147,7 +188,7 @@ class Workspaces:
         return None
 
 
-WORKSPACE_COMMANDS: Final = ("/folder", "/trust", "/untrust")
+WORKSPACE_COMMANDS: Final = ("/folder", "/trust", "/untrust", "/beta")
 
 
 def is_command(text: str) -> bool:

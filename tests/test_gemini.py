@@ -155,3 +155,54 @@ def test_gemini_can_be_turned_off(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text(f"JARVIS_TOKEN={TOKEN}\n", encoding="utf-8")
     assert Settings.load(env, {}).gemini and not Settings.load(env, {"JARVIS_GEMINI": "0"}).gemini
+
+
+USAGE_LINE = json.dumps({"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
+    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9, "reset_time": "2026-12-13T15:04:39Z"}]}]}}})
+
+
+def test_agy_usage_json_becomes_quota_buckets() -> None:
+    assert gemini.parse_usage(USAGE_LINE) == [gemini.QuotaBucket("weekly", 0.9, "2026-12-13T15:04:39Z")]
+    assert gemini.parse_usage("not json") == []
+    assert gemini.parse_usage('{"command": {}}') == []
+
+
+def test_gemini_checks_show_used_not_remaining() -> None:
+    from jarvis.brain.app import gemini_checks
+
+    checks = gemini_checks([gemini.QuotaBucket("weekly", 0.1, "x"), gemini.QuotaBucket("five_hour", 0.7, "x")])
+    assert [(c.name, c.value, c.ok) for c in checks] == [
+        ("Gemini weekly usage", "90% of 7 d", False), ("Gemini usage", "30% of 5 h", True)]
+    assert gemini_checks([]) == []
+
+
+def test_usage_reader_never_waits_and_caches() -> None:
+    reader = gemini.UsageReader(None)  # no agy: nothing to read
+    assert reader.get() == []
+
+
+def test_claude_weekly_check_reads_the_seven_day_window() -> None:
+    from jarvis.brain.app import weekly_check
+
+    info: dict[str, object] = {"unifiedWindows": {"five_hour": {"utilization": 0.16}, "seven_day": {"utilization": 0.11}}}
+    assert weekly_check(info).value == "11% of 7 d"
+    assert weekly_check(None).value == "not reported yet"
+
+
+def test_claude_usage_survives_a_restart_and_drops_expired_windows(tmp_path: Path) -> None:
+    from jarvis.brain.app import UsageMemory, usage_check, weekly_check
+
+    info: dict[str, object] = {"status": "allowed", "resetsAt": 2000, "unifiedWindows": {
+        "five_hour": {"utilization": 0.16, "resetsAt": 2000}, "seven_day": {"utilization": 0.11, "resetsAt": 9000}}}
+    path = tmp_path / "usage.json"
+    first = UsageMemory(path, lambda: info, clock=lambda: 1000)
+    assert weekly_check(first()).value == "11% of 7 d"
+    # A new process: nothing reported yet, the saved report is used.
+    restarted = UsageMemory(path, lambda: None, clock=lambda: 1000)
+    assert usage_check(restarted()).value.startswith("16% of 5 h")
+    # Later, the 5-hour window has reset: its figure is gone, the week's stays.
+    later = UsageMemory(path, lambda: None, clock=lambda: 3000)
+    assert not usage_check(later()).value.startswith("16%")
+    assert weekly_check(later()).value == "11% of 7 d"
+    # Nothing saved and nothing reported.
+    assert UsageMemory(tmp_path / "none.json", lambda: None)() is None

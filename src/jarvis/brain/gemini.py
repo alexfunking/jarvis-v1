@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +93,67 @@ def parse_answer(line: str, model: str) -> GeminiAnswer:
     return GeminiAnswer(text or "Gemini answered with no text.", ok, model,
                         usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
                         usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None)
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaBucket:
+    """One quota window of the user's Gemini plan, as `agy usage` reports it."""
+
+    window: str  # "weekly" or "five_hour"
+    remaining: float  # 0..1
+    reset_at: str  # ISO time, UTC
+
+
+def parse_usage(text: str) -> list[QuotaBucket]:
+    """The buckets in the JSON of `agy usage --json`; an empty list when it is not readable."""
+    try:
+        data = json.loads(text)
+        groups = data["command"]["data"]["groups"]
+        found = [
+            QuotaBucket(str(bucket["window"]), float(bucket["remaining_fraction"]), str(bucket.get("reset_time", "")))
+            for group in groups for bucket in group["buckets"]
+        ]
+    except (ValueError, KeyError, TypeError):
+        return []
+    return found
+
+
+class UsageReader:
+    """The Gemini quota, read with `agy usage --json` (no model call, about 5 s) at most every `ttl` seconds.
+
+    `get` never waits: it returns the last reading and starts a refresh on a thread when that is old.
+    """
+
+    def __init__(self, exe: str | None, ttl: float = 120.0, clock: Callable[[], float] = time.monotonic) -> None:
+        self._exe = exe
+        self._ttl = ttl
+        self._clock = clock
+        self._buckets: list[QuotaBucket] = []
+        self._read_at: float | None = None
+        self._busy = False
+        self._lock = threading.Lock()
+
+    def get(self) -> list[QuotaBucket]:
+        with self._lock:
+            stale = self._read_at is None or self._clock() - self._read_at > self._ttl
+            if self._exe is not None and stale and not self._busy:
+                self._busy = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            return list(self._buckets)
+
+    def _refresh(self) -> None:
+        buckets: list[QuotaBucket] = []
+        try:
+            done = subprocess.run([self._exe or "agy", "usage", "--json"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=30, check=False)
+            buckets = parse_usage(done.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        with self._lock:
+            if buckets:
+                self._buckets = buckets
+            self._read_at = self._clock()
+            self._busy = False
 
 
 @dataclass(frozen=True, slots=True)

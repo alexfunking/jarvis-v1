@@ -36,6 +36,15 @@ ROUTINE_TOOLS: Final = tuple(f"mcp__{SERVER_NAME}__{name}" for name in (
 # Files (documents.py): Word, Excel, PowerPoint or PDF from an artifact, made by the Brain; no approval.
 MAKE_FILE_TOOL_NAME: Final = "make_file"
 MAKE_FILE_TOOL: Final = f"mcp__{SERVER_NAME}__{MAKE_FILE_TOOL_NAME}"
+# The browser's reading tools (browser.py): allowed without an approval, like WebFetch.
+BROWSER_OPEN_TOOL_NAME: Final = "browser_open"
+BROWSER_READ_TOOL_NAME: Final = "browser_read"
+BROWSER_SCREENSHOT_TOOL_NAME: Final = "browser_screenshot"
+BROWSER_READ_TOOLS: Final = tuple(f"mcp__{SERVER_NAME}__{name}" for name in (
+    BROWSER_OPEN_TOOL_NAME, BROWSER_READ_TOOL_NAME, BROWSER_SCREENSHOT_TOOL_NAME))
+# Its actions: allowed for Claude Code, because the Brain asks the user itself with a summary from the page.
+BROWSER_ACTION_TOOL_NAMES: Final = ("browser_click", "browser_type", "browser_choose", "browser_press")
+BROWSER_ACTION_TOOLS: Final = tuple(f"mcp__{SERVER_NAME}__{name}" for name in BROWSER_ACTION_TOOL_NAMES)
 APPROVAL_TIMEOUT_SECONDS: Final = 5 * 60
 MAX_DETAIL_CHARS: Final = 4000
 KEEP: Final = 30

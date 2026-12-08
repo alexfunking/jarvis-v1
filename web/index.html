@@ -169,6 +169,9 @@
              stroke-linecap: round; stroke-linejoin: round; }
   .chats #delete-chat { margin-inline-start: 10px; display: grid; place-items: center; width: 54px; padding: 0; }
   .chats #delete-chat:hover { background: var(--warn); border-color: var(--warn); color: var(--bg); }
+  .chats #beta[aria-pressed="true"] { background: #7fd4ff; border-color: #7fd4ff; color: var(--bg); }
+  .approval .actions .hint { margin-inline-start: auto; align-self: center; font-family: var(--mono); font-size: 11px;
+                             color: var(--amber-dim); }
   .btn:focus-visible, .command select:focus-visible, .command .ring:focus-visible, .sidebar .chat:focus-visible {
     outline: 2px solid var(--amber-hot); outline-offset: 2px; }
   .command .usage, .row .v, .clock { font-variant-numeric: tabular-nums; }
@@ -424,8 +427,33 @@
                          to { clip-path: circle(150vmax at var(--vt-x) var(--vt-y)); } }
   @keyframes vt-old { from { opacity: 1; transform: scale(1); } to { opacity: 0.15; transform: scale(0.985); } }
 
+  /* Working: a glowing ball that pulses inside a turning ring, with the time and the queue next to it. It shows
+     while any request runs, in every view, so the chats view (where the orb is dim) says it too. */
+  .command .busy { display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 14px; flex: none;
+                   box-sizing: border-box; border: 1px solid var(--line); background: rgba(20, 10, 2, 0.8);
+                   font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; color: var(--amber-hot);
+                   font-variant-numeric: tabular-nums; animation: fade-in 200ms var(--ease-out) both; }
+  .command .busy[hidden] { display: none; }
+  .busy .ball { position: relative; width: 24px; height: 24px; flex: none; }
+  .busy .ball::before { content: ""; position: absolute; inset: 6px; border-radius: 50%;
+                        background: radial-gradient(circle at 35% 35%, var(--amber-hot), var(--amber));
+                        box-shadow: 0 0 12px var(--amber); animation: ball-pulse 1.4s ease-in-out infinite; }
+  .busy .ball::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid transparent;
+                       border-top-color: var(--amber-hot); border-right-color: var(--amber-dim);
+                       animation: ball-spin 0.9s linear infinite; }
+  @keyframes ball-spin { to { transform: rotate(360deg); } }
+  @keyframes ball-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.7); opacity: 0.7; } }
+  .hud.work .command .busy { height: 46px; }
+  /* The queue: requests waiting for the current one, in order; click one to take it out. */
+  .command .queued { order: -1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+  .command .queued:empty { display: none; }
+  .command .queued .chip { font-size: 11px; padding: 2px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+                           white-space: nowrap; unicode-bidi: plaintext; animation: rise-in 240ms var(--ease-out) both; }
+
   /* Reduced motion: nothing slides or scales; arrivals are a quick fade, bars still ease so a change is seen. */
   @media (prefers-reduced-motion: reduce) {
+    .busy .ball::before, .busy .ball::after { animation: none; }
+    .command .queued .chip { animation: fade-in 120ms linear both; }
     .msg, .approval, .viewer.open .viewer-box, .gate.open form, .hud.work .sidebar {
       animation: fade-in 120ms linear both; }
     .btn:not(:disabled):active, .command .ring:not(:disabled):active { transform: none; }
@@ -486,6 +514,7 @@
       <button class="btn" type="button" id="new-chat" title="Start a new chat">NEW</button>
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
       <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
+      <button class="btn" type="button" id="beta" aria-pressed="false" title="This chat works on a test copy of Jarvis without asking for each step, and tells you when it is done (/beta)">BETA</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat" aria-label="Delete this chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
     </div>
     <button class="btn attach" type="button" id="attach" title="Attach files (or paste / drop them)" aria-label="Attach files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -504,9 +533,11 @@
       <div class="u-row" id="usage-g5h"><span class="u-t"></span><div class="meter"><i></i></div></div>
       <div class="u-row" id="usage-g7d"><span class="u-t"></span><div class="meter"><i></i></div></div>
     </div>
-    <textarea id="input" rows="1" placeholder="Ask Jarvis…  (Enter sends · Shift+Enter new line · Ctrl+Space to speak)" aria-label="Ask Jarvis" dir="auto"></textarea>
+    <textarea id="input" rows="1" placeholder="Ask Jarvis…  (Enter sends · Ctrl+Enter queues it after the current one · Shift+Enter new line · Ctrl+Space to speak)" aria-label="Ask Jarvis" dir="auto"></textarea>
+    <div class="busy" id="busy" role="status" aria-live="polite" hidden><span class="ball" aria-hidden="true"></span><span class="busy-t" id="busy-t"></span></div>
     <button class="btn send" type="submit">SEND</button>
     <div class="attached" id="attached"></div>
+    <div class="queued" id="queued"></div>
   </form>
 </div>
 
@@ -953,7 +984,29 @@
   const chatSelect = document.getElementById("chat");
   const CHAT_KEY = "jarvis-chat";
   let currentChat = (() => { try { return localStorage.getItem(CHAT_KEY) || ""; } catch { return ""; } })();
-  const rememberChat = (id) => { currentChat = id; try { localStorage.setItem(CHAT_KEY, id); } catch {} };
+  const rememberChat = (id) => { currentChat = id; try { localStorage.setItem(CHAT_KEY, id); } catch {} showBeta(); };
+
+  // BETA: the chat works on a test copy of Jarvis (/beta), runs and tests there without asking for each step, and
+  // tells you when it is done. Which chats are in it is read from the Brain when a chat opens.
+  const betaButton = document.getElementById("beta");
+  const betaChats = new Set();
+  const BETA_PORT = 8701;
+  let titleBase = "";
+  function showBeta() {
+    const on = betaChats.has(currentChat || "");
+    betaButton.setAttribute("aria-pressed", on ? "true" : "false");
+    betaButton.textContent = on ? "BETA ON" : "BETA";
+  }
+  function notifyBeta(title, body) {
+    osNotify(title, body);  // the app's own notification, while the window is not in front
+    const quiet = String(body || "").replace(/\s+/g, " ").slice(0, 180);
+    if (!window.__TAURI__ && "Notification" in window && Notification.permission === "granted" && !document.hasFocus()) {
+      try { new Notification(title, { body: quiet }); } catch { /* a notification is a nicety */ }
+    }
+    if (!document.hasFocus()) { titleBase = titleBase || document.title; document.title = "✓ " + title; }
+  }
+  window.addEventListener("focus", () => { if (titleBase) { document.title = titleBase; titleBase = ""; } });
+  const openBetaPage = () => window.open(`http://127.0.0.1:${BETA_PORT}/#token=${encodeURIComponent(getToken())}`, "_blank");
 
   // Markdown for Jarvis's answers, built as DOM nodes: every piece of text goes in as a text node, never as HTML.
   // Equations (\( \), \[ \], $$ $$) are left as text for KaTeX, so * or _ inside them stays as written.
@@ -1352,6 +1405,8 @@
     if (!id) return;
     try {
       const chat = await api("/api/conversations/" + id);
+      if ((chat.workspace || "").startsWith("🧪")) betaChats.add(id); else betaChats.delete(id);
+      showBeta();
       if (chat.workspace) say("ai folder", chat.workspace);
       for (const m of chat.messages) {
         if (m.role === "user") say("me", m.text);
@@ -1364,6 +1419,45 @@
 
   let pending = 0;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  // The loading ball and the queue. `pending` counts the requests running now; the ball shows while it is above
+  // zero, with the time since the work began. Ctrl+Enter while Jarvis works puts what is typed in `queued`, and the
+  // next one starts as soon as nothing is running (first in, first out). The queue lives in this page: a reload
+  // clears it.
+  const busyBox = document.getElementById("busy");
+  const busyText = document.getElementById("busy-t");
+  const queuedBox = document.getElementById("queued");
+  const queued = [];  // { sent, spoken, files, shown, chat }
+  let queueNext = false;  // set by Ctrl+Enter so the submit handler queues instead of sending
+  let busySince = 0;
+  const minutes = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  function updateBusy() {
+    if (pending > 0 && !busySince) busySince = Date.now();
+    if (pending === 0) busySince = 0;
+    busyBox.hidden = pending === 0 && !queued.length;
+    if (busyBox.hidden) return;
+    const seconds = busySince ? Math.floor((Date.now() - busySince) / 1000) : 0;
+    busyText.textContent = (pending ? "WORKING " + minutes(seconds) : "STARTING") + (queued.length ? ` · ${queued.length} QUEUED` : "");
+  }
+  setInterval(updateBusy, 1000);
+  function renderQueue() {
+    queuedBox.replaceChildren(...queued.map((item, i) => {
+      const chip = el("button", "btn chip", `${i + 1} · ✕ ${item.shown.replace(/\s+/g, " ").slice(0, 70)}`);
+      chip.type = "button";
+      chip.title = "Take this out of the queue";
+      chip.addEventListener("click", () => { queued.splice(queued.indexOf(item), 1); renderQueue(); });
+      return chip;
+    }));
+    updateBusy();
+  }
+  function drainQueue() {
+    if (pending > 0 || !queued.length) return;
+    const next = queued.shift();
+    renderQueue();
+    const chat = next.chat || currentChat;  // a request queued in a brand-new chat belongs to the chat it made
+    if (chat === currentChat) { window.jarvisChat(true); say("me", next.shown); }
+    ask(next.sent, next.spoken, next.files, chat);
+  }
 
   // Approvals: a change Jarvis wants to make waits on the Brain until it is answered here.
   const approvalCards = new Map();  // approval id -> card
@@ -1390,12 +1484,34 @@
       });
       actions.appendChild(b);
     }
+    actions.append(el("span", "hint", "Ctrl+Enter approves (empty box)"));
     card.append(actions, el("div", "result", ""));
     approvalCards.set(a.id, card);
     osNotify("Jarvis needs your approval", a.summary);
     log.appendChild(card);
     log.scrollTop = log.scrollHeight;
   }
+  // Ctrl+Enter runs before the question box sees the key, so it is never also sent as a message.
+  //  - Something typed (or attached) while Jarvis works: it joins the queue and starts right after the current one.
+  //  - Nothing typed and a change is waiting for approval: the oldest one is approved. A queued request by accident
+  //    is harmless; an approval by accident is not, so typed text always wins.
+  //  - Otherwise it sends as Enter does.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.isComposing) return;
+    if (pending > 0 && (input.value.trim() || attached.length)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      queueNext = true;
+      document.getElementById("command").requestSubmit();
+      return;
+    }
+    const waiting = [...log.querySelectorAll(".approval:not(.done)")]
+      .find(card => card.querySelector(".actions button:not(:disabled)"));
+    if (!waiting) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    waiting.querySelector(".actions button").click();  // the first button is APPROVE
+  }, true);
   async function pollApprovals() {
     let list;
     try { list = await api("/api/approvals"); } catch { return; }
@@ -1406,10 +1522,15 @@
     }
   }
 
-  async function ask(text, spoken = false, files = []) {
+  // Runs one request, then starts the next queued one.
+  async function ask(text, spoken = false, files = [], chatId) {
+    try { await askOnce(text, spoken, files, chatId); } finally { drainQueue(); }
+  }
+  async function askOnce(text, spoken, files, chatId) {
     pending++;
+    updateBusy();
     window.jarvisState("thinking");
-    const chatAtStart = currentChat;
+    const chatAtStart = chatId !== undefined ? chatId : currentChat;
     let reply, meta = "", failed = false, made = [];
     // A live bubble: the answer as it is written, the tool in use, and STOP. It becomes the answer at the end.
     const live = el("div", "msg ai live md");
@@ -1424,8 +1545,10 @@
       stop.disabled = true;
       if (task) { try { await api("/api/tasks/" + task.id + "/cancel", {}); } catch {} }
     });
-    log.appendChild(live);
-    log.scrollTop = log.scrollHeight;
+    if (chatAtStart === currentChat) {  // a queued request that starts while another chat is open stays out of its log
+      log.appendChild(live);
+      log.scrollTop = log.scrollHeight;
+    }
     try {
       if (files.length) liveStep.textContent = "Uploading " + files.length + " file" + (files.length > 1 ? "s" : "") + "…";
       const attachments = files.length ? await uploadAll(files) : [];
@@ -1461,11 +1584,22 @@
     }
     live.remove();
     pending--;
+    updateBusy();
     window.jarvisState("speaking");
+    // A beta chat always says when it is done, and offers the beta page to look at.
+    const betaRun = betaChats.has((task && task.conversation_id) || chatAtStart || "");
+    if (betaRun) notifyBeta(failed ? "Beta run didn't finish" : "Beta run finished", reply || "");
     if (reply !== null) {
-      osNotify(failed ? "Jarvis: it didn't work" : "Jarvis answered", reply);
+      if (!betaRun) osNotify(failed ? "Jarvis: it didn't work" : "Jarvis answered", reply);
       const shown = say(failed ? "ai warn" : "ai", reply, meta);
       addArtifactButtons(shown, made);
+      if (betaRun) {
+        const open = el("button", "btn", "OPEN BETA");
+        open.type = "button";
+        open.title = `Open the beta Jarvis (port ${BETA_PORT}) to look at what changed`;
+        open.addEventListener("click", openBetaPage);
+        (shown.querySelector(".tools") || shown.appendChild(el("div", "tools"))).append(open);
+      }
       if (failed && task && task.state !== "cancelled") {  // a failed answer can be asked again as it was
         const retry = el("button", "btn", "RETRY");
         retry.type = "button";
@@ -1961,6 +2095,8 @@
 
   document.getElementById("command").addEventListener("submit", (e) => {
     e.preventDefault();
+    const queueIt = queueNext;  // Ctrl+Enter: wait for the current request instead of starting now
+    queueNext = false;
     let text = input.value.trim();
     if (text && modelSelect.value && !text.startsWith("/")) text = modelSelect.value + " " + text;
     const files = attached;
@@ -1971,17 +2107,22 @@
       say("me", text);
       api("/api/workspace", { command: text, conversation_id: currentChat || null }).then(r => {
         if (!currentChat) { rememberChat(r.conversation_id); loadChats().catch(() => {}); }
+        if (/^🧪/.test(r.text)) betaChats.add(r.conversation_id);
+        else if (/^\/beta\b/i.test(text)) betaChats.delete(r.conversation_id);
+        showBeta();
         say("ai", r.text);
       }).catch(err => say("ai warn", `I couldn't do that (${err.message}).`));
       return;
     }
     if (!text) text = "Look at the attached file and tell me briefly what it is and what I might want from it.";
-    // A long request (over 4000 words) goes as a .txt file: the message is kept short, and the whole text is read
-    // from the file, so nothing is cut off and the chat stays readable.
+    // A long request goes as a .txt file: the message is kept short, and the whole text is read from the file, so
+    // nothing is cut off. The Brain refuses a prompt over 4000 characters (tasks.MAX_PROMPT_CHARS), so the file
+    // starts a little below that, and 4000 words is the other limit the user asked for.
     const LONG_WORDS = 4000;
+    const LONG_CHARS = 3500;
     let sent = text;
     let sentFiles = files;
-    if (text.split(/\s+/).filter(Boolean).length > LONG_WORDS) {
+    if (text.length > LONG_CHARS || text.split(/\s+/).filter(Boolean).length > LONG_WORDS) {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
       const file = new File([text], `request-${stamp}.txt`, { type: "text/plain;charset=utf-8" });
       sentFiles = [...files, file];
@@ -1993,7 +2134,13 @@
     attached = [];
     showAttached();
     window.jarvisChat(true);
-    say("me", sentFiles.length ? `${sent === text ? text : text.slice(0, 300) + "…"}\n📎 ${sentFiles.map(f => f.name).join(", ")}` : sent);
+    const shown = sentFiles.length ? `${sent === text ? text : text.slice(0, 300) + "…"}\n📎 ${sentFiles.map(f => f.name).join(", ")}` : sent;
+    if (queueIt && pending > 0) {  // it appears in the chat when its turn comes
+      queued.push({ sent, spoken, files: sentFiles, shown, chat: currentChat });
+      renderQueue();
+      return;
+    }
+    say("me", shown);
     ask(sent, spoken, sentFiles);
   });
   input.addEventListener("input", () => { heardByVoice = false; });  // edited by hand: a typed request
@@ -2003,6 +2150,7 @@
     const button = e.currentTarget;
     button.disabled = true;
     pending++;
+    updateBusy();
     window.jarvisState("thinking");
     window.jarvisChat(true);
     say("ai", "Writing today's brief from your mail and calendar…");
@@ -2014,8 +2162,10 @@
       if (err.message !== "unauthorized") say("ai warn", `I couldn't write the brief (${err.message}).`);
     } finally {
       pending--;
+      updateBusy();
       button.disabled = false;
       window.jarvisState(pending ? "thinking" : "idle");
+      drainQueue();
     }
   });
   document.getElementById("pair").addEventListener("click", async () => {
@@ -2026,6 +2176,14 @@
     } catch (err) {
       if (err.message !== "unauthorized") say("ai warn", `I couldn't make a pairing code (${err.message}).`);
     }
+  });
+  // BETA turns this chat's beta mode on or off by sending /beta (or /beta off), keeping what was typed in the box.
+  betaButton.addEventListener("click", () => {
+    const draft = input.value;
+    if ("Notification" in window && !window.__TAURI__ && Notification.permission === "default") Notification.requestPermission();
+    input.value = betaChats.has(currentChat || "") ? "/beta off" : "/beta";
+    document.getElementById("command").requestSubmit();
+    input.value = draft; growInput();
   });
   document.getElementById("delete-chat").addEventListener("click", async () => {
     if (!currentChat || !confirm("Delete this chat from Jarvis?")) return;
@@ -2064,6 +2222,7 @@
         const r = await api("/api/role", undefined, undefined, ""); role = r.role; primary = r.primary || ""; synced = Boolean(r.sync);
         if (r.beta) {  // the test copy: say so everywhere, so it is never mistaken for the real Jarvis
           document.title = "Jarvis · BETA";
+          betaButton.hidden = true;  // the test copy has no test copy of its own
           document.querySelector(".brand").textContent = "JARVIS · BETA";
           document.documentElement.style.setProperty("--amber", "#7fd4ff");
         }

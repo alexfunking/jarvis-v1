@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 DEFAULT_PORT = 8700
@@ -83,6 +83,14 @@ class Settings:
     voice_he: str = "he-IL-AvriNeural"
     # Hands-free voice, "Hey Jarvis" heard by the Brain (ears.py); JARVIS_EARS=0 turns it off.
     ears: bool = True
+    # A browser for Jarvis (browser.py): Edge with its own profile; JARVIS_BROWSER=0 turns it off, and
+    # JARVIS_BROWSER_HEADLESS=1 keeps its window hidden.
+    browser: bool = True
+    browser_headless: bool = False
+    # A beta Brain (scripts/beta.ps1, JARVIS_BETA=1): a test copy next to the real one. It reaches nobody and
+    # writes nothing outside its own data folder: no Telegram, brief, sync, routines, watchdog, memory review,
+    # self-update, microphone or browser, and the vault is read-only to it.
+    beta: bool = False
 
     @property
     def sync(self) -> bool:
@@ -142,7 +150,12 @@ class Settings:
         brief_time = get("BRIEF_TIME") or "07:30"
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", brief_time):
             raise ConfigError(f"BRIEF_TIME must look like 07:30, got {brief_time!r}")
-        return cls(
+        beta = (get("JARVIS_BETA") or "0").lower() in ("1", "on", "true", "yes")
+        if beta and role != "desktop":
+            raise ConfigError("JARVIS_BETA runs only as a desktop copy, never as the backup")
+        if beta and int(port_text) == DEFAULT_PORT:
+            raise ConfigError(f"a beta Brain needs its own JARVIS_PORT, not the real one ({DEFAULT_PORT})")
+        settings = cls(
             token=token,
             host=host,
             port=int(port_text),
@@ -171,6 +184,8 @@ class Settings:
             autoupdate=(get("JARVIS_AUTOUPDATE") or "1").lower() not in ("0", "off", "false", "no"),
             tts=(get("JARVIS_TTS") or "1").lower() not in ("0", "off", "false", "no"),
             ears=(get("JARVIS_EARS") or "1").lower() not in ("0", "off", "false", "no"),
+            browser=(get("JARVIS_BROWSER") or "1").lower() not in ("0", "off", "false", "no"),
+            browser_headless=(get("JARVIS_BROWSER_HEADLESS") or "0").lower() in ("1", "on", "true", "yes"),
             voice_en=get("JARVIS_VOICE_EN") or "en-US-AndrewNeural",
             voice_he=get("JARVIS_VOICE_HE") or "he-IL-AvriNeural",
             connectors=role != "backup"
@@ -184,6 +199,12 @@ class Settings:
             jarvis_telegram_chat_id=get("JARVIS_TELEGRAM_CHAT_ID") or get("TELEGRAM_CHAT_ID")
             or jobfinder_env.get("TELEGRAM_CHAT_ID", ""),
         )
+        if not beta:
+            return settings
+        # Everything that reaches outside the beta's own data folder is off.
+        return replace(settings, beta=True, autoupdate=False, ears=False, browser=False, extra_hosts=(),
+                       sync_host="", peer_url="", sync_token="", jarvis_telegram_token="", telegram_token="",
+                       brief_email_account="", brief_email_password="", brief_calendar_urls=())
 
 
 def _vault_above(note: Path) -> Path | None:
