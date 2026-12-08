@@ -399,7 +399,8 @@
     <button class="btn attach" type="button" id="attach" title="Attach files (or paste / drop them)" aria-label="Attach files">📎</button>
     <input type="file" id="files" multiple hidden>
     <select class="model" id="model" aria-label="Who answers" title="Who answers (Auto lets Jarvis choose)">
-      <option value="">AUTO</option><option value="/haiku">HAIKU</option><option value="/sonnet">SONNET</option>
+      <option value="">AUTO</option><option value="/quick" title="Haiku, a quick light answer">⚡ QUICK</option>
+      <option value="/think" title="Opus, thinking as hard as it can (slower)">🧠 THINK</option><option value="/haiku">HAIKU</option><option value="/sonnet">SONNET</option>
       <option value="/opus">OPUS</option><option value="/team">TEAM</option><option value="/gemini">GEMINI</option>
       <option value="/local">LOCAL</option><option value="/bg">BACKGROUND</option>
     </select>
@@ -1103,7 +1104,8 @@
   }
   // The log grows while the orb rises; keep the newest message in view.
   log.addEventListener("transitionend", () => { log.scrollTop = log.scrollHeight; });
-  const metaOf = (model, seconds, team) => [model, seconds !== null && seconds !== undefined ? seconds + "s" : "",
+  const EFFORT_NAMES = { "haiku:low": "haiku · quick", "opus:xhigh": "opus · think" };
+  const metaOf = (model, seconds, team) => [EFFORT_NAMES[model] || model, seconds !== null && seconds !== undefined ? seconds + "s" : "",
     team ? "team: " + team : ""].filter(Boolean).join(" · ");
 
   // The HUD is the main view. CHATS opens the chats view: the list on the left (by category, with search and

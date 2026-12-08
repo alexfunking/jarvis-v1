@@ -94,7 +94,25 @@ REVIEW_IDLE_SECONDS: Final = 30 * 60
 REVIEW_CONTEXT_TURNS: Final = 2  # already reviewed turns shown before the new ones, for context
 TEAM_LEADERS: Final = ("sonnet", "opus")  # main models that may split a request among subagents
 GEMINI: Final = "gemini"  # a whole request answered by Gemini (gemini.py), read-only
-OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local|gemini|team)\b\s*", re.IGNORECASE)
+OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local|gemini|team|quick|think)\b\s*", re.IGNORECASE)
+# How hard Claude thinks (`claude --effort`). A model may carry one as "opus:xhigh"; /quick and /think are the two
+# the user picks by name: a fast light answer, or the strongest model thinking as hard as it can.
+EFFORTS: Final = ("low", "medium", "high", "xhigh", "max")
+MODES: Final = {"quick": "haiku:low", "think": "opus:xhigh"}
+# Claude Code's update checks, telemetry and other calls that are not the request itself: off for Jarvis's runs,
+# which start about 3.5 s sooner (measured 6.4 s -> 2.7 s for a one-line Haiku answer).
+FAST_ENV: Final = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+
+
+def base_model(model: str) -> str:
+    """"opus:xhigh" -> "opus"."""
+    return model.partition(":")[0]
+
+
+def model_args(model: str) -> list[str]:
+    """`--model` and, when the model carries one, `--effort`."""
+    base, _, effort = model.partition(":")
+    return ["--model", base, *(["--effort", effort] if effort in EFFORTS else [])]
 TEAM: Final = "team"  # /team: Opus leads and must split the request among the team
 TEAM_LEAD_MODEL: Final = "opus"
 TEAM_ORDER: Final = (
@@ -283,7 +301,7 @@ def prompt_problem(prompt: str) -> str:
         return f"prompt must be 1 to {MAX_PROMPT_CHARS} characters"
     _, rest = split_override(split_background(prompt.strip())[1])
     if not rest.strip() or rest.lstrip().startswith("/"):
-        return "start with /bg, /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash"
+        return "start with /bg, /quick, /think, /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash"
     return ""
 
 
@@ -537,7 +555,7 @@ class ClaudeCode:
     def ask_args(self, session_id: str, resume: bool, model: str, own_mcps: RunMcps | None = None,
                  plugin: Path | None = None, workspace: Workspace | None = None) -> list[str]:
         session = ["--resume", session_id] if resume else ["--session-id", session_id]
-        return self._args(model, session, team=self.team_file is not None and model in TEAM_LEADERS,
+        return self._args(model, session, team=self.team_file is not None and base_model(model) in TEAM_LEADERS,
                           changes=self.approvals_config is not None, workshop=True, own_mcps=own_mcps,
                           plugin=plugin, workspace=workspace)
 
@@ -573,11 +591,11 @@ class ClaudeCode:
         if changes and self.approvals_config is not None:
             # "default": what no rule allows becomes a permission prompt, answered by the approval tool.
             config = own_mcps.config if own_mcps is not None else self.approvals_config
-            args = ["--model", model, "--permission-mode", "default", "--mcp-config", str(config),
+            args = [*model_args(model), "--permission-mode", "default", "--mcp-config", str(config),
                     *strict, "--permission-prompt-tool", PROMPT_TOOL]
             tools = CHANGE_TOOLS
         else:
-            args = ["--model", model, "--permission-mode", "dontAsk"]
+            args = [*model_args(model), "--permission-mode", "dontAsk"]
             if own_mcps is not None:
                 args += ["--mcp-config", str(own_mcps.config), *strict]
             elif mcp_tools and self.mcp_config is not None:
@@ -646,7 +664,7 @@ class ClaudeCode:
         registered (`watch`), so the HUD and Telegram show the answer as it is written. `stop` ends it."""
         if self.exe is None:
             return RunResult("The claude command is not installed on the desktop.", ok=False)
-        env = dict(os.environ)
+        env = {**os.environ, **FAST_ENV}
         if connectors:  # the connectors come only with the CLI's own sign-in, not with a setup-token
             env.pop(connector_mod.TOKEN_VAR, None)
             env[connector_mod.ENV_FLAG] = "true"
@@ -1037,6 +1055,7 @@ class TaskQueue:
         before = artifacts_snapshot(self._artifacts_dir)
         model, prompt = split_override(task.prompt)
         prompt = prompt or task.prompt
+        model = MODES.get(model, model) if model is not None else None
         local = self._local is not None and self._local.available()
         if model is None:
             # A short simple message goes straight to Haiku: the router is a whole Claude call (5 to 8 s).

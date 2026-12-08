@@ -91,6 +91,22 @@ def test_override_skips_the_router() -> None:
     assert agent.routes == [] and agent.asks[0][0] == "prove it" and task.model == "opus"
 
 
+def test_quick_and_think_are_a_model_with_an_effort() -> None:
+    agent = FakeAgent()
+    queue = tasks.TaskQueue(agent, ConversationStore())
+    quick = run(queue, "/quick capital of France?")
+    think = run(queue, "/THINK is this proof right?")
+    assert agent.routes == [] and [a[0] for a in agent.asks] == ["capital of France?", "is this proof right?"]
+    assert (quick.model, think.model) == ("haiku:low", "opus:xhigh")
+    assert tasks.model_args("opus:xhigh") == ["--model", "opus", "--effort", "xhigh"]
+    assert tasks.model_args("sonnet") == ["--model", "sonnet"]
+    assert tasks.model_args("haiku:loud") == ["--model", "haiku"]  # an unknown effort is left out
+    assert tasks.base_model("haiku:low") == "haiku"
+    args = tasks.ClaudeCode(workdir=Path("v"), exe="c").ask_args("s", False, "haiku:low")
+    assert args[args.index("--model") + 1] == "haiku" and args[args.index("--effort") + 1] == "low"
+    assert tasks.FAST_ENV == {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+
+
 def test_a_failed_first_turn_keeps_no_session() -> None:
     agent = FakeAgent(answer=tasks.RunResult("Not logged in", False))
     store = ConversationStore()

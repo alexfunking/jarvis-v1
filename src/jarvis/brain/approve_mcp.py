@@ -17,11 +17,19 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from mcp.server import MCPServer
 
-from jarvis.brain.approvals import (APPROVAL_TIMEOUT_SECONDS, CANCEL_ROUTINE_TOOL_NAME, LIST_ROUTINES_TOOL_NAME,
-                                    MAKE_FILE_TOOL_NAME, PROPOSE_TOOL_NAME, SCHEDULE_TOOL_NAME, SERVER_NAME,
-                                    TOOL_NAME, deny)
+from jarvis.brain.approvals import (
+    APPROVAL_TIMEOUT_SECONDS,
+    CANCEL_ROUTINE_TOOL_NAME,
+    LIST_ROUTINES_TOOL_NAME,
+    MAKE_FILE_TOOL_NAME,
+    PROPOSE_TOOL_NAME,
+    SCHEDULE_TOOL_NAME,
+    SERVER_NAME,
+    TOOL_NAME,
+    deny,
+)
+from jarvis.brain.stdio_mcp import StdioServer
 
 
 def forward(url: str, secret: str, tool_name: str, tool_input: dict[str, Any],
@@ -113,20 +121,19 @@ def write_config(path: Path, url: str, secret: str, python: str,
     return path
 
 
-def build_server() -> MCPServer:
-    server = MCPServer(SERVER_NAME)
+def build_server() -> StdioServer:
+    server = StdioServer(SERVER_NAME)
     url = os.environ.get("JARVIS_APPROVAL_URL", "")
     secret = os.environ.get("JARVIS_APPROVAL_SECRET", "")
 
-    # structured_output=False: Claude Code expects the answer as a single text block holding the JSON.
-    @server.tool(name=TOOL_NAME, structured_output=False)
+    @server.tool(name=TOOL_NAME)
     def approve(tool_name: str, input: dict[str, Any], tool_use_id: str | None = None) -> str:
         """Ask the user to approve a change Jarvis wants to make."""
         return json.dumps(forward(url, secret, tool_name, input))
 
     proposal_url = os.environ.get("JARVIS_MCP_PROPOSE_URL", "")
 
-    @server.tool(name=PROPOSE_TOOL_NAME, structured_output=False)
+    @server.tool(name=PROPOSE_TOOL_NAME)
     def propose_mcp(name: str) -> str:
         """Show the user one of your MCP server folders (02_Projects/Jarvis/MCPs/<name>) and, if they approve,
         enable it from the next request on. Returns what happened and which tools started."""
@@ -134,7 +141,7 @@ def build_server() -> MCPServer:
 
     routines_url = os.environ.get("JARVIS_ROUTINES_URL", "")
 
-    @server.tool(name=SCHEDULE_TOOL_NAME, structured_output=False)
+    @server.tool(name=SCHEDULE_TOOL_NAME)
     def schedule(kind: str, text: str, time: str, days: str = "", date: str = "") -> str:
         """Schedule something for the user at a set local time. kind: "remind" sends `text` to the user's
         Telegram as it is; "task" runs `text` as a request to you then and sends your answer. time: HH:MM, 24-hour.
@@ -143,19 +150,19 @@ def build_server() -> MCPServer:
         return routines_call(routines_url, secret, {"action": "add", "kind": kind, "text": text, "time": time,
                                                     "days": days, "date": date})
 
-    @server.tool(name=LIST_ROUTINES_TOOL_NAME, structured_output=False)
+    @server.tool(name=LIST_ROUTINES_TOOL_NAME)
     def list_routines() -> str:
         """The user's routines: id, when and what."""
         return routines_call(routines_url, secret, {"action": "list"})
 
-    @server.tool(name=CANCEL_ROUTINE_TOOL_NAME, structured_output=False)
+    @server.tool(name=CANCEL_ROUTINE_TOOL_NAME)
     def cancel_routine(id: str) -> str:
         """Cancel one routine by its id (from list_routines)."""
         return routines_call(routines_url, secret, {"action": "cancel", "id": id})
 
     files_url = os.environ.get("JARVIS_FILES_URL", "")
 
-    @server.tool(name=MAKE_FILE_TOOL_NAME, structured_output=False)
+    @server.tool(name=MAKE_FILE_TOOL_NAME)
     def make_file(source: str, format: str) -> str:
         """Make a Word, Excel, PowerPoint or PDF file from one of your artifacts. source: the artifact's file
         name, a .md (or, for a PDF only, an .html) in the artifacts folder. format: docx, xlsx, pptx or pdf. The
@@ -166,7 +173,7 @@ def build_server() -> MCPServer:
 
 
 def main() -> None:
-    build_server().run("stdio")
+    build_server().run()
 
 
 if __name__ == "__main__":

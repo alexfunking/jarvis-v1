@@ -13,9 +13,8 @@ import os
 from pathlib import Path
 from typing import Final
 
-from mcp.server import MCPServer
-
 from jarvis.brain.gemini import DEFAULT_MODEL, MODELS, GeminiCli
+from jarvis.brain.stdio_mcp import StdioServer
 
 SERVER_NAME: Final = "gemini"
 TOOL_NAME: Final = "ask_gemini"
@@ -43,11 +42,11 @@ def answer(cli: GeminiCli, question: str, model: str) -> str:
     return result.text if result.ok else f"Gemini could not answer: {result.text}"
 
 
-def build_server(cli: GeminiCli | None = None) -> MCPServer:
-    server = MCPServer(SERVER_NAME)
+def build_server(cli: GeminiCli | None = None) -> StdioServer:
+    server = StdioServer(SERVER_NAME)
     gemini = cli or cli_from_env()
 
-    @server.tool(name=TOOL_NAME, structured_output=False)
+    @server.tool(name=TOOL_NAME)
     def ask_gemini(question: str, model: str = DEFAULT_MODEL) -> str:
         """Ask Google's Gemini a self-contained question and get its answer. model: "pro" (Gemini 4, strong,
         very large context) or "flash" (fast). Gemini can read files in the vault and the code projects: give
@@ -58,7 +57,7 @@ def build_server(cli: GeminiCli | None = None) -> MCPServer:
 
 
 def main() -> None:
-    build_server().run("stdio")
+    build_server().run()
 
 
 if __name__ == "__main__":
