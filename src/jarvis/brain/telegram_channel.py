@@ -51,7 +51,8 @@ MAX_VOICE_SECONDS: Final = 5 * 60
 Transcriber = Callable[[Path], "str | None"]  # an audio file -> the words, or None when it failed
 HELP: Final = (
     "I'm Jarvis. Write to me as you would in the HUD; /new starts a new chat. "
-    "/opus, /sonnet, /haiku, /gemini or /team at the start choose who answers. "
+    "/opus, /sonnet, /haiku, /gemini or /team at the start choose who answers; "
+    "/research writes a report with sources (it takes a while; the answer comes here). "
     "When I want to change something you get APPROVE and REJECT buttons here. /bg at the start runs a long job "
     "and messages you when it's done. Ask me to remind you or do something at a time; /routines lists them. "
     "/folder <path> sets this chat's working folder and /trust lets me change things in it without asking; "

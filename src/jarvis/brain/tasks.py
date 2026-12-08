@@ -94,7 +94,8 @@ REVIEW_IDLE_SECONDS: Final = 30 * 60
 REVIEW_CONTEXT_TURNS: Final = 2  # already reviewed turns shown before the new ones, for context
 TEAM_LEADERS: Final = ("sonnet", "opus")  # main models that may split a request among subagents
 GEMINI: Final = "gemini"  # a whole request answered by Gemini (gemini.py), read-only
-OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local|gemini|team|quick|think)\b\s*", re.IGNORECASE)
+OVERRIDE_RE: Final = re.compile(r"^/(haiku|sonnet|opus|local|gemini|team|quick|think|research)\b\s*",
+                                 re.IGNORECASE)
 # How hard Claude thinks (`claude --effort`). A model may carry one as "opus:xhigh"; /quick and /think are the two
 # the user picks by name: a fast light answer, or the strongest model thinking as hard as it can.
 EFFORTS: Final = ("low", "medium", "high", "xhigh", "max")
@@ -118,6 +119,31 @@ TEAM_LEAD_MODEL: Final = "opus"
 TEAM_ORDER: Final = (
     "Split this request among two to four of your team members running in parallel, even where you could do "
     "it alone, each on the member that fits its part, then check and merge their reports into one answer.\n\n"
+)
+# /research: a deep research report. Opus plans it and the team searches in parallel; it runs as a background job
+# (up to BACKGROUND_TIMEOUT_SECONDS, the answer goes to Telegram too) and the report is a Markdown artifact.
+RESEARCH: Final = "research"
+RESEARCH_ORDER: Final = (
+    "This is a deep research request. These steps replace any research skill, so do not load one. Run no "
+    "commands and change nothing but the report itself: nothing here should wait for the user's approval. Aim to "
+    "finish within about 20 minutes. Work in this order.\n"
+    "1. Plan: break the question into three to five sub-questions that together answer it, and decide what kind "
+    "of source settles each one (official docs, papers, data, the user's notes, recent news).\n"
+    "2. Search in parallel: give each sub-question to a team member, all started in one message (analyst for most, "
+    "scout for plain fact lookups, expert only for hard reasoning over what was found). Tell each one to run "
+    "several different searches, open and read the primary sources rather than search snippets, note each "
+    "source's date, prefer recent and authoritative ones, give the URL (or note name) for every fact, and say "
+    "where sources disagree or nothing solid was found, and to return after about eight good sources.\n"
+    "3. Check: compare the reports, resolve or flag contradictions, and run one more round on any gap that "
+    "matters.\n"
+    "4. Write the report in the language of the question: a short answer first (the bottom line in a few "
+    "sentences), then sections per sub-question, a table where options or numbers are compared, what is "
+    "uncertain or disputed, and a numbered Sources list (title, site, date, URL) with every claim cited inline "
+    "as [1], [2]. Facts only from the sources; mark your own judgment as such.\n"
+    "5. Save it as a Markdown artifact named research-<short-topic>.md if you can write artifacts, and make a PDF "
+    "or Word file of it only if asked. Answer here with the bottom line, the main findings in a few bullets and "
+    "the artifact name; without artifacts, the whole report is the answer.\n\n"
+    "The question:\n"
 )
 
 ROUTER_PROMPT: Final = """\
@@ -301,7 +327,8 @@ def prompt_problem(prompt: str) -> str:
         return f"prompt must be 1 to {MAX_PROMPT_CHARS} characters"
     _, rest = split_override(split_background(prompt.strip())[1])
     if not rest.strip() or rest.lstrip().startswith("/"):
-        return "start with /bg, /quick, /think, /haiku, /sonnet, /opus, /local, /gemini or /team, or with no slash"
+        return ("start with /bg, /quick, /think, /research, /haiku, /sonnet, /opus, /local, /gemini or /team, "
+                "or with no slash")
     return ""
 
 
@@ -983,6 +1010,7 @@ class TaskQueue:
             conversation_id = self.conversations.create(split_override(prompt)[1]).id
         elif self.conversations.get(conversation_id) is None:
             return None
+        background = background or split_override(prompt)[0] == RESEARCH  # research is always a long job
         task = Task(uuid.uuid4().hex[:12], conversation_id, prompt, "queued", self._clock(), background=background)
         with self._lock:
             self._tasks[task.id] = task
@@ -1084,6 +1112,8 @@ class TaskQueue:
             model = LOCAL_FALLBACK
         if model == TEAM:
             model, prompt = TEAM_LEAD_MODEL, TEAM_ORDER + prompt
+        elif model == RESEARCH:
+            model, prompt = TEAM_LEAD_MODEL, RESEARCH_ORDER + prompt
         if model == GEMINI and (self._gemini is None or not self._gemini.available()):
             model = DEFAULT_MODEL
         other = self._local if model == LOCAL else self._gemini if model == GEMINI else None

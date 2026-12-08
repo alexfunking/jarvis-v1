@@ -56,6 +56,40 @@ def test_team_override_makes_opus_split() -> None:
     assert tasks.split_override("/team x") == ("team", "x")
 
 
+def test_research_is_a_long_opus_job_that_plans_splits_and_cites() -> None:
+    seen: list[tuple[str, str, bool]] = []
+
+    class Lead:
+        def route(self, prompt: str, local: bool = False) -> str:
+            raise AssertionError("an override skips the router")
+
+        def ask(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
+            seen.append((model, prompt, False))
+            return RunResult("report", True, model=model)
+
+        def ask_long(self, prompt: str, session_id: str, resume: bool, model: str) -> RunResult:
+            seen.append((model, prompt, True))
+            return RunResult("report", True, model=model, team="analyst×3, scout")
+
+        def review(self, prompt: str) -> RunResult:
+            return RunResult("nothing", True)
+
+    queue = TaskQueue(Lead(), ConversationStore())
+    finished: list[tasks.Task] = []
+    queue.on_finished = finished.append
+    task = queue.submit("/research which e-bike for Haifa hills", start=False)
+    assert task is not None and task.background  # without /bg: research always runs long
+    queue.run(task.id)
+    model, prompt, long = seen[0]
+    assert model == "opus" and long and prompt.startswith(tasks.RESEARCH_ORDER)
+    assert prompt.endswith("which e-bike for Haifa hills") and len(finished) == 1
+    for words in ("three to five sub-questions", "one message", "primary sources", "Sources", "[1]",
+                  "research-<short-topic>.md", "do not load one", "Run no commands", "20 minutes"):
+        assert words in tasks.RESEARCH_ORDER
+    assert tasks.prompt_problem("/research x") == "" and tasks.prompt_problem("/bg /research x") == ""
+    assert "/research" in tasks.prompt_problem("/nope x")
+
+
 def test_the_split_rule_names_when_to_split() -> None:
     assert "two or more separate projects" in team.INSTRUCTIONS and not set(team.INSTRUCTIONS) & CMD_UNSAFE
 
