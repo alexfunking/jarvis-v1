@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -41,6 +42,8 @@ CLIENT_JOBS_PAGE: Final = 100
 RETRIES: Final = 1  # a request cut off in transit is tried once more
 RUNS_PAGE: Final = 1000  # run log lines per request
 ERROR_LOG_SECONDS: Final = 60 * 60
+UPDATE_TASK: Final = "Jarvis Update"  # the on-demand task of scripts/register_update_task.ps1
+UPDATE_STATUS: Final = "update-status.json"  # written by scripts/update_jarvis.ps1 in data/
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,9 +159,30 @@ class JobFinderData:
             store.close()
 
 
+def start_update_task() -> bool:
+    """Start the on-demand 'Jarvis Update' task (outside this Brain, which the update restarts). False when the
+    task is not registered here or Windows refuses; a run already going is kept, not doubled."""
+    try:
+        done = subprocess.run(["schtasks", "/Run", "/TN", UPDATE_TASK], capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def read_update_status(path: Path) -> dict[str, object]:
+    """The last update's outcome (state, detail, from, to, at): no output, nothing secret."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "none", "detail": "no update has run here yet"}
+    return data if isinstance(data, dict) else {"state": "none", "detail": "no update has run here yet"}
+
+
 def build_sync_app(store: ConversationStore, token: str, origin: str, jobs: JobFinderData | None = None,
                    markers: DailyMarkers | None = None, runs: RunLog | None = None,
-                   routines: RoutineStore | None = None) -> FastAPI:
+                   routines: RoutineStore | None = None,
+                   start_update: Callable[[], bool] | None = None,
+                   update_status: Callable[[], dict[str, object]] | None = None) -> FastAPI:
     """The sync listener's app: only /sync/v1, every route behind the sync token."""
     app = FastAPI(title="Jarvis sync", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -213,6 +237,19 @@ def build_sync_app(store: ConversationStore, token: str, origin: str, jobs: JobF
         if body.origin == origin:
             raise HTTPException(status_code=409, detail="a computer does not sync with itself")
         return {"merged": daily().apply_remote(body.markers)}
+
+    @app.get("/sync/v1/update", dependencies=[Depends(require_sync_token)])
+    def update_state() -> dict[str, object]:
+        """The last update here: what the other computer asks before it starts one."""
+        return update_status() if update_status is not None else {"state": "none", "detail": "updates are off here"}
+
+    @app.post("/sync/v1/update", dependencies=[Depends(require_sync_token)])
+    def request_update() -> dict[str, object]:
+        """The other computer asks this one to update now. Only the fixed task starts; no input is taken."""
+        if start_update is None:
+            raise HTTPException(status_code=404, detail="updates are off here")
+        started = start_update()
+        return {"started": started, "origin": origin}
 
     @app.post("/sync/v1/claim", dependencies=[Depends(require_sync_token)])
     def claim(body: ClaimBody) -> dict[str, object]:
@@ -380,6 +417,27 @@ class SyncClient:
                                        json={"origin": self._origin, "entries": mine}))
             state.runs_push = after
             state.save(self._state_path)
+
+    def request_update(self) -> dict[str, object] | None:
+        """Ask the peer to update now (its scripts/update_jarvis.ps1 runs outside its Brain). The peer's answer,
+        or None when it cannot be reached."""
+        try:
+            response = self._http.post(f"{self._peer}/sync/v1/update", headers=self._headers, timeout=REQUEST_SECONDS)
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200:
+            return {"started": False, "reason": f"the peer answered {response.status_code}"}
+        data = response.json()
+        return data if isinstance(data, dict) else None
+
+    def peer_update_state(self) -> dict[str, object] | None:
+        """The peer's last update outcome, or None when it cannot be reached."""
+        try:
+            response = self._http.get(f"{self._peer}/sync/v1/update", headers=self._headers, timeout=PROBE_SECONDS * 3)
+        except httpx.HTTPError:
+            return None
+        data = response.json() if response.status_code == 200 else None
+        return data if isinstance(data, dict) else None
 
     def request_claim(self, day: str, task: str) -> bool | None:
         """Ask the peer to let this computer run `task` today: True granted, False refused, None unreachable."""

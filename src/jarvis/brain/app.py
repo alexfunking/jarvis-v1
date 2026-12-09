@@ -400,6 +400,8 @@ def create_app(
     ears: ears_mod.Ears | None = None,
     browser: browser_mod.Browser | None = None,
     beta: bool = False,
+    update_peer: Callable[[], dict[str, object] | None] | None = None,
+    update_peer_state: Callable[[], dict[str, object] | None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -551,6 +553,23 @@ def create_app(
         if ears is None:
             return {"available": False, "on": False, "state": "off", "events": [], "seq": 0}
         return {"available": True, **ears.poll(since, wait)}
+
+    @app.post("/api/peer/update", dependencies=[Depends(require_token)])
+    def ask_peer_update() -> dict[str, object]:
+        """Ask the other computer to update now (the Brain there starts its update script). The answer says
+        whether it started, or that the other computer cannot be reached."""
+        if update_peer is None:
+            raise HTTPException(status_code=404, detail="no other computer is set up")
+        answer = update_peer()
+        return answer if answer is not None else {"started": False, "reason": "the other computer does not answer"}
+
+    @app.get("/api/peer/update", dependencies=[Depends(require_token)])
+    def peer_update_state() -> dict[str, object]:
+        """The other computer's last update outcome."""
+        if update_peer_state is None:
+            raise HTTPException(status_code=404, detail="no other computer is set up")
+        answer = update_peer_state()
+        return answer if answer is not None else {"state": "unknown", "detail": "the other computer does not answer"}
 
     @app.post("/api/ears", dependencies=[Depends(require_token)])
     def ears_command(command: EarsCommand) -> dict[str, object]:
@@ -1090,8 +1109,11 @@ def main() -> int:
     if settings.sync:
         jobs = sync.JobFinderData.at(settings.jobfinder_dir) if (settings.jobfinder_dir / "pyproject.toml").exists() \
             else None
+        update_file = settings.data_dir / sync.UPDATE_STATUS
         sync_app = sync.build_sync_app(queue.conversations, settings.sync_token, settings.origin, jobs, markers,
-                                       queue.run_log, routine_store)
+                                       queue.run_log, routine_store,
+                                       start_update=sync.start_update_task,
+                                       update_status=lambda: sync.read_update_status(update_file))
         threading.Thread(target=_serve_forever, args=(sync_app, settings.sync_host, settings.sync_port),
                          daemon=True).start()
         sync_client = sync.SyncClient(settings.peer_url, settings.sync_token, settings.origin, queue.conversations,
@@ -1186,6 +1208,8 @@ def main() -> int:
         primary_url=settings.primary_url,
         cors_origins=settings.cors_origins,
         sync_on=settings.sync,
+        update_peer=(lambda: sync_client.request_update()) if sync_client is not None else None,
+        update_peer_state=(lambda: sync_client.peer_update_state()) if sync_client is not None else None,
         daily=daily,
         approval_store=approval_store,
         approval_secret=approval_secret,

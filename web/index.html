@@ -375,6 +375,23 @@
     .brand { font-size: 20px; letter-spacing: 0.3em; }
     .ticks { display: none; }
   }
+  /* Phone, CHATS view: the chat list on top (a short strip), the conversation filling the screen, the input at
+     the bottom. The orb and the panels are the HUD view only, so the two views no longer look the same. */
+  @media (max-width: 860px) {
+    .hud.work { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 26dvh) minmax(0, 1fr) auto;
+                height: 100vh; height: 100dvh; min-height: 0; padding: 10px 12px; gap: 8px; }
+    .hud.work .panel, .hud.work .corner, .hud.work .ticks, .hud.work #orb { display: none; }
+    .hud.work .sidebar { display: flex; flex-direction: column; gap: 4px; grid-column: 1; grid-row: 2; min-height: 0;
+                         overflow: hidden; border: 1px solid var(--line); background: rgba(12, 6, 2, 0.82); padding: 6px; }
+    .hud.work .sidebar .list { overflow-y: auto; min-height: 0; }
+    .hud.work .center { grid-column: 1; grid-row: 3; min-height: 0; padding-top: 0 !important; }
+    .hud.work .log { height: 100%; max-height: 100%; mask-image: none; background: rgba(5, 3, 2, 0.78);
+                     padding: 12px; gap: 12px; }
+    .hud.work .msg { font-size: 16px; line-height: 1.5; }
+    .hud.work .msg.me { color: var(--amber-hot); border-inline-start: 2px solid var(--amber-dim); padding-inline-start: 8px; }
+    .hud.work .command { grid-column: 1; grid-row: 4; position: static; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+    .hud.work .chats select { display: none; }
+  }
 
   /* Motion (ui-design skill). One curve for everything that moves: a strong exponential ease-out, so a thing
      starts at speed and settles softly. Short durations (feedback 160 ms, entrances 280-340 ms), only opacity and
