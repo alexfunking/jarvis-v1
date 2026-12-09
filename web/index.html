@@ -540,6 +540,7 @@
       <button class="btn" type="button" id="new-chat" title="Start a new chat">NEW</button>
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
       <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
+      <button class="btn" type="button" id="peer-update" title="Ask the other computer (laptop or desktop) to update now, and say what happened">UPDATE</button>
       <button class="btn" type="button" id="beta" aria-pressed="false" title="This chat works on a test copy of Jarvis without asking for each step, and tells you when it is done (/beta)">BETA</button>
       <button class="btn" type="button" id="pilot" aria-pressed="false" hidden title="Autopilot: Jarvis makes ordinary changes without asking about each one and asks you only about strategy (/autopilot)">PILOT</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat" aria-label="Delete this chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
@@ -2244,6 +2245,27 @@
       say("ai", `Pairing code: ${p.code}\nOn your phone, open Jarvis and enter this code within ${Math.round(p.expires_in / 60)} minutes. It works once.`);
     } catch (err) {
       if (err.message !== "unauthorized") say("ai warn", `I couldn't make a pairing code (${err.message}).`);
+    }
+  });
+  // UPDATE asks the other computer to update now (POST /api/peer/update). Its Brain starts its update script
+  // outside itself; the answer says whether that started, or why not. The outcome is asked for again later.
+  document.getElementById("peer-update").addEventListener("click", async () => {
+    const button = document.getElementById("peer-update");
+    button.disabled = true;
+    try {
+      const r = await api("/api/peer/update", {});
+      if (r.started) say("ai folder", "The other computer is updating now. Its Jarvis restarts when done, a few minutes; I'll check then.");
+      else say("ai warn", `The other computer did not start an update (${r.reason || r.detail || "no reason given"}).`);
+      setTimeout(async () => {
+        try {
+          const s = await api("/api/peer/update", undefined, "GET");
+          if (s.state && s.state !== "none") say("ai folder", `Other computer: ${s.state}. ${s.detail || ""}`);
+        } catch {}
+      }, 240000);
+    } catch (err) {
+      if (err.message !== "unauthorized") say("ai warn", `I couldn't ask the other computer (${err.message}).`);
+    } finally {
+      button.disabled = false;
     }
   });
   // BETA turns this chat's beta mode on or off by sending /beta (or /beta off), keeping what was typed in the box.
