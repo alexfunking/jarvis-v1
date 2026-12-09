@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Jarvis mark: an orbit ring with a bright core. Used by the widget and the launcher icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp" android:height="96dp" android:viewportWidth="100" android:viewportHeight="100">
+    <path android:pathData="M50,50m-47,0a47,47 0 1,0 94,0a47,47 0 1,0 -94,0" android:strokeColor="#59FFAD3B" android:strokeWidth="1.2" android:fillColor="#00000000" />
+    <path android:pathData="M5.83,33.93 A47,47 0 0 1 66.07,5.83" android:strokeColor="#FFFFAD3B" android:strokeWidth="3.5" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M94.17,66.07 A47,47 0 0 1 33.93,94.17" android:strokeColor="#FFFFAD3B" android:strokeWidth="3.5" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M44.27,82.5 A33,33 0 0 1 44.27,17.5" android:strokeColor="#FFFFD27A" android:strokeWidth="2" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M55.73,17.5 A33,33 0 0 1 55.73,82.5" android:strokeColor="#99FFAD3B" android:strokeWidth="1.6" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M50,9 L50,15 M91,50 L85,50 M50,91 L50,85 M9,50 L15,50" android:strokeColor="#B3FFD27A" android:strokeWidth="2" android:strokeLineCap="round" />
+    <path android:pathData="M50,50m-20,0a20,20 0 1,0 40,0a20,20 0 1,0 -40,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="50" android:centerY="50" android:gradientRadius="20">
+                <item android:offset="0" android:color="#FFFFF1C9" />
+                <item android:offset="0.35" android:color="#FFFFC65C" />
+                <item android:offset="0.7" android:color="#66FFAD3B" />
+                <item android:offset="1" android:color="#00FFAD3B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M50,50m-4.5,0a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0" android:fillColor="#FFFFF6DD" />
+</vector>

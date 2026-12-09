@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The HUD's palette (web/index.html): amber on near-black, orange for what waits on the user. -->
+    <color name="jv_bg">#FF050302</color>
+    <color name="jv_amber">#FFFFAD3B</color>
+    <color name="jv_amber_hot">#FFFFD27A</color>
+    <color name="jv_amber_dim">#FF8A5414</color>
+    <color name="jv_line">#FF644518</color>
+    <color name="jv_text">#FFF3D9B1</color>
+    <color name="jv_muted">#FFA07A4C</color>
+    <color name="jv_warn">#FFFF6A2B</color>
+</resources>

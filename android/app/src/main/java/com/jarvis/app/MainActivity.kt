@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONTokener
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -77,6 +78,10 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) connect(error.description.toString(), skip = current)
             }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                saveToken()
+            }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
@@ -101,6 +106,41 @@ class MainActivity : AppCompatActivity() {
             }
         })
         connect()
+    }
+
+    /**
+     * The page signs in with a pairing code and keeps its token in the WebView. Copy it, encrypted, so the home
+     * widget can ask the same computer. Checked when a page finishes, every few seconds while the app is in front
+     * (the code is entered without a reload), and when the app leaves the screen. A new token refreshes the widget.
+     */
+    private fun saveToken() {
+        val host = current?.let { Uri.parse(it).host } ?: return
+        web.evaluateJavascript("(function(){try{return localStorage.getItem('jarvis-token')||''}catch(e){return ''}})()") { raw ->
+            val token = try { JSONTokener(raw).nextValue() as? String } catch (_: Exception) { null }
+            if (!token.isNullOrEmpty() && token != TokenStore.load(this, host)) {
+                TokenStore.save(this, host, token)
+                JarvisWidget.refresh(this)
+            }
+        }
+    }
+
+    private val capture = object : Runnable {
+        override fun run() {
+            saveToken()
+            web.postDelayed(this, 5000)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.postDelayed(capture, 2000)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        web.removeCallbacks(capture)
+        saveToken()
+        JarvisWidget.refresh(this)  // what was just read or answered shows on the widget
     }
 
     /** Opens the first computer that answers; `skip` is the one that just failed. */

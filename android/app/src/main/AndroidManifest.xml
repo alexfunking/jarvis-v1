@@ -7,7 +7,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_jarvis"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.Jarvis"
         android:usesCleartextTraffic="false">
@@ -22,5 +23,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The home-screen widget: which computer answers, the last reply, what waits for the user. -->
+        <receiver
+            android:name=".JarvisWidget"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/jarvis_widget_info" />
+        </receiver>
     </application>
 </manifest>
