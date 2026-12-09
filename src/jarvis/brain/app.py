@@ -1146,8 +1146,15 @@ def main() -> int:
     from jarvis.brain import gemini as gemini_mod
 
     voice_dir = settings.data_dir / "voice"
-    hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
-            if settings.gemini and gemini_mod.find_agy() else None)
+    gemini_hear = (gemini_mod.transcriber(settings.data_dir / "gemini-settings.json", voice_dir)
+                   if settings.gemini and gemini_mod.find_agy() else None)
+    # Local Whisper first (local_speech.py, the audio stays here); Gemini only if the local model fails.
+    if settings.stt_local and not settings.beta:
+        from jarvis.brain import local_speech
+
+        hear: Callable[[Path], str | None] | None = local_speech.local_transcriber(settings.stt_model, gemini_hear)
+    else:
+        hear = gemini_hear
     # Hands-free voice: the microphone opens only while a window polls and the ears are on (ears.py).
     ears = ears_mod.Ears(settings.data_dir, hear) if settings.ears else None
     if ears is not None:
@@ -1171,7 +1178,7 @@ def main() -> int:
         settings.token,
         live_status(settings, queue, daily, sync_client,
                     usage=UsageMemory(settings.data_dir / "claude-usage.json", lambda: agent.rate_limit),
-                    gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if hear is not None else None)),
+                    gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if gemini_hear is not None else None)),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
         (lambda key, name: False) if settings.backup else lambda key, name: inbox.answer(settings.jobfinder_dir, key, name),
         queue,
