@@ -76,10 +76,30 @@ def test_the_store_allows_on_autopilot_and_logs_it(tmp_path: Path) -> None:
     deadline = time.time() + 2
     while not store.pending() and time.time() < deadline:
         time.sleep(0.01)
-    assert [a.summary for a in store.pending()] == ["Run a command"]  # guarded: the user is asked
-    store.decide(store.pending()[0].id, True)
+    asked = store.pending()[0]  # guarded: the user is asked in plain words, with no command or code shown
+    assert asked.kind == "question" and asked.detail == "" and "git push" not in asked.summary
+    assert "pushes to a remote" in asked.summary and asked.options == ("Yes, go ahead", "No, skip that")
+    store.decide(asked.id, True, "Yes, go ahead")
     thread.join(2)
     assert result["behavior"] == "allow"
+    thread = threading.Thread(target=lambda: result.update(store.ask("Bash", {"command": "git push"})))
+    thread.start()
+    deadline = time.time() + 2
+    while not store.pending() and time.time() < deadline:
+        time.sleep(0.01)
+    store.decide(store.pending()[0].id, True, "No, skip that")
+    thread.join(2)
+    assert result["behavior"] == "deny" and "said no" in str(result["message"])
+
+
+def test_code_that_only_names_a_secrets_file_is_not_a_secret_being_read() -> None:
+    script = "python - <<'EOF'\nsub('x.py', [('a', 'ROOT / .env')])\nEOF"
+    assert guard("Bash", {"command": script}, HOME) == ""
+    assert guard("Bash", {"command": "uv run pytest tests/test_env.py"}, HOME) == ""
+    assert guard("Bash", {"command": "cat .env"}, HOME)
+    assert guard("Bash", {"command": "Get-Content data\mcp-secrets\lemida.env"}, HOME)
+    assert guard("Bash", {"command": "cp .env /tmp/x"}, HOME)
+    assert guard("Bash", {"command": "printenv"}, HOME)
 
 
 def _answer_when_asked(store: approvals.ApprovalStore, approve: bool, answer: str) -> threading.Thread:

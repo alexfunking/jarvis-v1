@@ -39,7 +39,11 @@ GUARDED_COMMANDS: Final = tuple((re.compile(pattern, re.IGNORECASE), why) for pa
      r"|Invoke-(WebRequest|RestMethod)\b.*-Method\s+(Post|Put|Patch|Delete)|\b(scp|sftp|ftp|ssh|rsync)\s",
      "sends data out"),
     (r"\bgh\s+(pr|issue|release|repo|gist|api|secret)\b", "acts on GitHub"),
-    (r"\.env\b|\.ssh\b|mcp-secrets|credentials|id_rsa|id_ed25519|setup-token|\.claude[/\\]", "touches secrets"),
+    # Only a command that reads, copies, prints or sends a secrets file. Code or a script that merely names `.env`
+    # (a config path in a Python edit, say) is code, not a secret being read, so it is not asked about.
+    (r"\b(cat|type|more|less|head|tail|gc|Get-Content|Select-String|grep|rg|cp|copy|mv|move|xcopy|robocopy|scp|curl|"
+     r"base64|certutil)\b[^|;&\n]*(\.env\b|\.ssh\b|mcp-secrets|credentials|id_rsa|id_ed25519|setup-token|\.claude[/\\])"
+     r"|\bprintenv\b|Get-ChildItem\s+Env:", "reads or moves a secrets file"),
 ))
 
 GUARDED_PATH_PARTS: Final = (".git", ".ssh", "mcp-secrets", ".claude", "AppData")
@@ -111,6 +115,10 @@ class Autopilot:
 
     def allows(self, tool: str, tool_input: Mapping[str, object]) -> bool:
         return self.is_on() and not guard(tool, tool_input, self.home)
+
+    def verdict(self, tool: str, tool_input: Mapping[str, object]) -> str | None:
+        """None when autopilot is off; "" when the action may go ahead; else why it still needs the user."""
+        return guard(tool, tool_input, self.home) if self.is_on() else None
 
     def record(self, tool: str, summary: str) -> None:
         line = json.dumps({"at": round(self._clock(), 1), "tool": tool, "summary": summary[:200]}, ensure_ascii=False)

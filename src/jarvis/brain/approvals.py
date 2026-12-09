@@ -185,9 +185,12 @@ class ApprovalStore:
     def ask(self, tool: str, tool_input: Mapping[str, object]) -> dict[str, object]:
         """Open an approval, wait for the user, and answer the permission prompt. On autopilot, what its guard
         lets through is allowed at once and logged."""
-        if self.autopilot is not None and self.autopilot.allows(tool, tool_input):
+        why = self.autopilot.verdict(tool, tool_input) if self.autopilot is not None else None
+        if why == "" and self.autopilot is not None:
             self.autopilot.record(tool, describe(tool, tool_input)[0])
             return allow(tool_input)
+        if why:
+            return self._ask_plainly(tool, tool_input, why)
         approval = self.open(tool, tool_input)
         state = self.wait(approval.id)
         if state == APPROVED:
@@ -196,6 +199,23 @@ class ApprovalStore:
             return deny("The user rejected this change in the Jarvis interface. Do not try it another way; "
                         "say what you could not do and ask how to continue.")
         return deny("The user did not answer in time, so this change was not made. Say so in your answer.")
+
+    def _ask_plainly(self, tool: str, tool_input: Mapping[str, object], why: str) -> dict[str, object]:
+        """On autopilot a guarded action is asked as a plain question (what and why, no code or command shown),
+        the way Claude Code asks about logistics and not about the code."""
+        summary, _ = describe(tool, tool_input)
+        asked = self.open_custom(tool, f"{summary}. Why I'm asking: {why}. Go ahead?", "", QUESTION,
+                                 ("Yes, go ahead", "No, skip that"))
+        state = self.wait(asked.id)
+        answered = self.get(asked.id)
+        if state == APPROVED and answered is not None and answered.answer.lower().startswith("yes"):
+            if self.autopilot is not None:
+                self.autopilot.record(tool, f"{summary} (you said yes)")
+            return allow(tool_input)
+        if state == EXPIRED:
+            return deny("The user did not answer in time, so this was not done. Say so in your answer.")
+        return deny("The user said no to this in the Jarvis interface. Do not try it another way; "
+                    "say what you could not do and ask how to continue.")
 
     def question(self, question: str, options: list[str], context: str = "",
                  timeout: float = QUESTION_TIMEOUT_SECONDS) -> str:
