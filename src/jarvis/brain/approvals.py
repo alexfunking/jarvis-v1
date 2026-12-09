@@ -7,8 +7,12 @@ sends to that MCP tool (`approve_mcp.py`, started by Claude Code from `data/mcp.
 request to the Brain (`POST /api/approvals/ask`, with a secret made at each start, not the user's token),
 and the Brain holds it here until the user answers in the HUD or it expires.
 
-A rejection or an expiry is a deny, and Claude Code then does not make the change. Nothing here ever
-approves on its own.
+A rejection or an expiry is a deny, and Claude Code then does not make the change. Only autopilot
+(autopilot.py), which the user turns on, approves without asking, and never what its guard names.
+
+Questions: with `ask_user` Jarvis asks the user a strategy question (which approach, how far to go) with a few
+options, instead of asking them to approve code. It waits here like an approval, as kind "question", and the
+answer goes back to him as text; no answer in time means he goes with his own recommendation.
 """
 
 from __future__ import annotations
@@ -20,7 +24,10 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from jarvis.brain.autopilot import Autopilot
 
 SERVER_NAME: Final = "jarvis"  # the MCP server in data/mcp.json
 TOOL_NAME: Final = "approve"
@@ -36,6 +43,11 @@ ROUTINE_TOOLS: Final = tuple(f"mcp__{SERVER_NAME}__{name}" for name in (
 # Files (documents.py): Word, Excel, PowerPoint or PDF from an artifact, made by the Brain; no approval.
 MAKE_FILE_TOOL_NAME: Final = "make_file"
 MAKE_FILE_TOOL: Final = f"mcp__{SERVER_NAME}__{MAKE_FILE_TOOL_NAME}"
+# Strategy questions to the user (ask_user): allowed without an approval, answered in the HUD or on Telegram.
+QUESTION_TOOL_NAME: Final = "ask_user"
+QUESTION_TOOL: Final = f"mcp__{SERVER_NAME}__{QUESTION_TOOL_NAME}"
+QUESTION_TIMEOUT_SECONDS: Final = 10 * 60
+MAX_OPTIONS: Final = 4
 # The browser's reading tools (browser.py): allowed without an approval, like WebFetch.
 BROWSER_OPEN_TOOL_NAME: Final = "browser_open"
 BROWSER_READ_TOOL_NAME: Final = "browser_read"
@@ -53,6 +65,8 @@ PENDING: Final = "pending"
 APPROVED: Final = "approved"
 REJECTED: Final = "rejected"
 EXPIRED: Final = "expired"
+CHANGE: Final = "change"
+QUESTION: Final = "question"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +78,9 @@ class Approval:
     created: float
     expires: float
     state: str = PENDING
+    kind: str = CHANGE  # or QUESTION: `summary` is the question, `options` the choices, `answer` the reply
+    options: tuple[str, ...] = ()
+    answer: str = ""
 
     def to_json(self) -> dict[str, object]:
         return asdict(self)
@@ -106,19 +123,23 @@ class ApprovalStore:
     """Pending and recent approvals. `ask` blocks its caller (a worker thread) until the user answers."""
 
     def __init__(self, clock: Callable[[], float] = time.time,
-                 timeout: float = APPROVAL_TIMEOUT_SECONDS) -> None:
+                 timeout: float = APPROVAL_TIMEOUT_SECONDS, autopilot: Autopilot | None = None) -> None:
         self._clock = clock
         self._timeout = timeout
+        self.autopilot = autopilot
         self._items: OrderedDict[str, Approval] = OrderedDict()
         self._changed = threading.Condition()
 
     def open(self, tool: str, tool_input: Mapping[str, object]) -> Approval:
         return self.open_custom(tool, *describe(tool, tool_input))
 
-    def open_custom(self, tool: str, summary: str, detail: str) -> Approval:
+    def open_custom(self, tool: str, summary: str, detail: str, kind: str = CHANGE,
+                    options: tuple[str, ...] = (), timeout: float | None = None) -> Approval:
         """An approval the Brain asks for itself (enabling an MCP server), with its own summary and detail."""
         now = self._clock()
-        approval = Approval(uuid.uuid4().hex[:12], tool, summary[:200], _clip(detail), now, now + self._timeout)
+        limit = 400 if kind == QUESTION else 200
+        approval = Approval(uuid.uuid4().hex[:12], tool, summary[:limit], _clip(detail), now,
+                            now + (self._timeout if timeout is None else timeout), kind=kind, options=options)
         with self._changed:
             self._items[approval.id] = approval
             while len(self._items) > KEEP:
@@ -135,13 +156,14 @@ class ApprovalStore:
             items = [self._expire(key) for key in list(self._items)]
         return [item for item in items if item is not None and item.state == PENDING]
 
-    def decide(self, approval_id: str, approve: bool) -> Approval | None:
-        """The user's answer; None for an unknown id. An answered or expired approval stays as it was."""
+    def decide(self, approval_id: str, approve: bool, answer: str = "") -> Approval | None:
+        """The user's answer; None for an unknown id. An answered or expired approval stays as it was. For a
+        question, `answer` is the chosen option or the user's own words; approve=False means "your call"."""
         with self._changed:
             current = self._expire(approval_id)
             if current is None or current.state != PENDING:
                 return current
-            decided = replace(current, state=APPROVED if approve else REJECTED)
+            decided = replace(current, state=APPROVED if approve else REJECTED, answer=answer.strip()[:1000])
             self._items[approval_id] = decided
             self._changed.notify_all()
             return decided
@@ -158,7 +180,11 @@ class ApprovalStore:
                 self._changed.wait(timeout=min(poll, max(0.01, current.expires - self._clock())))
 
     def ask(self, tool: str, tool_input: Mapping[str, object]) -> dict[str, object]:
-        """Open an approval, wait for the user, and answer the permission prompt."""
+        """Open an approval, wait for the user, and answer the permission prompt. On autopilot, what its guard
+        lets through is allowed at once and logged."""
+        if self.autopilot is not None and self.autopilot.allows(tool, tool_input):
+            self.autopilot.record(tool, describe(tool, tool_input)[0])
+            return allow(tool_input)
         approval = self.open(tool, tool_input)
         state = self.wait(approval.id)
         if state == APPROVED:
@@ -167,6 +193,21 @@ class ApprovalStore:
             return deny("The user rejected this change in the Jarvis interface. Do not try it another way; "
                         "say what you could not do and ask how to continue.")
         return deny("The user did not answer in time, so this change was not made. Say so in your answer.")
+
+    def question(self, question: str, options: list[str], context: str = "",
+                 timeout: float = QUESTION_TIMEOUT_SECONDS) -> str:
+        """Ask the user a strategy question and wait; the answer as text for Jarvis."""
+        choices = tuple(o.strip()[:120] for o in options if o.strip())[:MAX_OPTIONS]
+        asked = self.open_custom(QUESTION_TOOL, question.strip(), context.strip(), QUESTION, choices, timeout)
+        state = self.wait(asked.id)
+        answered = self.get(asked.id)
+        answer = answered.answer if answered is not None else ""
+        if state == APPROVED and answer:
+            return f"The user answered: {answer}"
+        if state == REJECTED:
+            return "The user left this to you: go with your recommended option and say which one you took."
+        return ("The user did not answer in time: go with your recommended option, say which one you took, "
+                "and keep going.")
 
     def _expire(self, approval_id: str) -> Approval | None:
         """The approval, marked expired when its time is up. Call with the lock held."""

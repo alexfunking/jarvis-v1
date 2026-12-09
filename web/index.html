@@ -195,6 +195,15 @@
   .approval .result { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); }
   .approval.done { border-color: var(--line); opacity: 0.7; }
   .approval.done .actions { display: none; }
+  /* A strategy question from Jarvis (ask_user): options to pick, or your own words, or leave it to him. */
+  .approval.question { border-color: #7fd4ff; }
+  .approval.question .t { color: #bfe9ff; font-family: var(--ui); font-size: 16px; letter-spacing: 0.02em; }
+  .approval.question .actions { flex-wrap: wrap; }
+  .approval.question .actions .btn { height: auto; min-height: 32px; padding: 6px 10px; white-space: normal;
+                                      text-align: start; unicode-bidi: plaintext; }
+  .approval.question input { flex: 1 1 200px; min-width: 0; height: 32px; background: #140a02; color: var(--amber-hot);
+                             border: 1px solid var(--line); padding: 0 8px; font-family: var(--ui); unicode-bidi: plaintext; }
+  .chats #pilot[aria-pressed="true"] { background: var(--amber); border-color: var(--amber); color: var(--bg); }
 
   /* Command bar */
   .command {
@@ -515,6 +524,7 @@
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
       <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
       <button class="btn" type="button" id="beta" aria-pressed="false" title="This chat works on a test copy of Jarvis without asking for each step, and tells you when it is done (/beta)">BETA</button>
+      <button class="btn" type="button" id="pilot" aria-pressed="false" hidden title="Autopilot: Jarvis makes ordinary changes without asking about each one and asks you only about strategy (/autopilot)">PILOT</button>
       <button class="btn" type="button" id="delete-chat" title="Delete this chat" aria-label="Delete this chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
     </div>
     <button class="btn attach" type="button" id="attach" title="Attach files (or paste / drop them)" aria-label="Attach files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -1465,7 +1475,45 @@
     card.classList.add("done");
     card.querySelector(".result").textContent = text;
   }
+  function showQuestion(a) {
+    const card = el("div", "approval question");
+    card.append(el("div", "t", "❓ " + a.summary));
+    if (a.detail) card.append(el("div", "s", a.detail));
+    const actions = el("div", "actions");
+    const send = async (approve, answer) => {
+      actions.querySelectorAll("button, input").forEach(x => { x.disabled = true; });
+      try {
+        const done = await api("/api/approvals/" + a.id, { approve, answer });
+        closeApproval(card, done.state === "approved" ? "→ " + done.answer : done.state === "rejected" ? "→ Your call." : "Expired: Jarvis decides.");
+      } catch (err) {
+        actions.querySelectorAll("button, input").forEach(x => { x.disabled = false; });
+        card.querySelector(".result").textContent = `Couldn't send that (${err.message}).`;
+      }
+    };
+    for (const option of a.options || []) {
+      const b = el("button", "btn", option);
+      b.type = "button";
+      b.addEventListener("click", () => send(true, option));
+      actions.appendChild(b);
+    }
+    const own = el("input");
+    own.placeholder = "Or say it in your words, Enter sends";
+    own.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing && own.value.trim()) { e.preventDefault(); send(true, own.value.trim()); }
+    });
+    const yours = el("button", "btn", "YOUR CALL");
+    yours.type = "button";
+    yours.title = "Let Jarvis decide";
+    yours.addEventListener("click", () => send(false, ""));
+    actions.append(own, yours);
+    card.append(actions, el("div", "result", ""));
+    approvalCards.set(a.id, card);
+    osNotify("Jarvis has a question", a.summary);
+    log.appendChild(card);
+    log.scrollTop = log.scrollHeight;
+  }
   function showApproval(a) {
+    if (a.kind === "question") return showQuestion(a);
     const card = el("div", "approval");
     card.append(el("div", "t", "APPROVAL NEEDED · " + a.summary), el("pre", "", a.detail));
     const actions = el("div", "actions");
@@ -1505,7 +1553,7 @@
       document.getElementById("command").requestSubmit();
       return;
     }
-    const waiting = [...log.querySelectorAll(".approval:not(.done)")]
+    const waiting = [...log.querySelectorAll(".approval:not(.done):not(.question)")]  // a question needs a real choice
       .find(card => card.querySelector(".actions button:not(:disabled)"));
     if (!waiting) return;
     e.preventDefault();
@@ -1871,10 +1919,12 @@
   // made, so speech starts after one short sentence. Any failure falls back to the browser's own voice.
   let speakRun = 0;  // a new answer (or Escape) ends the one before
   let speakAudio = null;
-  function stopSpeaking() {
+  let earsMuted = false;  // this page muted the ears and has not unmuted them yet
+  function stopSpeaking(keepEars = false) {
     speakRun++;
     if (speakAudio) { speakAudio.audio.pause(); speakAudio.end(); speakAudio = null; }  // ends the wait on it too
     if (window.speechSynthesis) speechSynthesis.cancel();
+    if (!keepEars) earsRelease();  // a stop must never leave the ears muted (they stay deaf for minutes otherwise)
   }
   function sentences(plain) {
     const parts = plain.match(/[^.!?。\n]+[.!?。]*\s*/g) || [plain];
@@ -1915,20 +1965,20 @@
     if (!voiceOn && !force) return false;
     const plain = spokenText(text);
     if (!plain) { if (done) done(); return false; }
-    stopSpeaking();
+    stopSpeaking(true);  // this answer releases the ears when it ends, even if a later stop ended it
     const run = speakRun;
     const progress = { rest: plain };
     earsMute(true);  // the ears must not wake on Jarvis's own voice
-    speakNeural(plain, run, progress)
-      .catch(() => { if (run === speakRun) speakBrowser(progress.rest); })  // the service failed: the old voice
-      .finally(() => {
-        if (run === speakRun) { window.jarvisState(pending ? "thinking" : "idle"); earsMute(false, follow); }
-        if (done) done();
-      });
+    const finish = () => {
+      if (run === speakRun) { window.jarvisState(pending ? "thinking" : "idle"); earsRelease(follow); }
+      if (done) done();
+    };
+    speakNeural(plain, run, progress)  // the service failed: the old voice, and the ears wait for it to end
+      .then(finish, () => { if (run === speakRun) speakBrowser(progress.rest, finish); else finish(); });
     return true;
   }
-  function speakBrowser(plain) {
-    if (!window.speechSynthesis) return;
+  function speakBrowser(plain, onEnd = null) {
+    if (!window.speechSynthesis) { if (onEnd) onEnd(); return; }
     const u = new SpeechSynthesisUtterance(plain);
     const lang = isHebrew(plain) ? "he" : "en";
     const voice = pickVoice(lang);
@@ -1936,7 +1986,7 @@
     u.lang = voice ? voice.lang : (lang === "he" ? "he-IL" : "en-US");
     u.rate = 1.05;
     u.onstart = () => window.jarvisState("speaking");
-    u.onend = u.onerror = () => window.jarvisState(pending ? "thinking" : "idle");
+    u.onend = u.onerror = () => { window.jarvisState(pending ? "thinking" : "idle"); if (onEnd) onEnd(); };
     speechSynthesis.speak(u);
   }
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
@@ -1958,8 +2008,10 @@
   }
   function earsMute(muted, follow = false) {
     if (!earsOn) return;
+    earsMuted = muted;
     api("/api/ears", { muted, follow: Boolean(follow) }, "POST", earsNode).catch(() => {});
   }
+  function earsRelease(follow = false) { if (earsMuted) earsMute(false, follow); }
   function dropEarsHint() { if (earsHint) { earsHint.remove(); earsHint = null; } }
   function earsEvent(e) {
     if (Date.now() / 1000 - e.at > 20) return;  // from before this window was listening
@@ -2272,6 +2324,31 @@
     try { await loadChats(); if (currentChat) await openChat(currentChat); } catch {}
   }
   earsLoop();  // waits out the token gate and the Brain's start on its own
+
+  // Autopilot (autopilot.py): ordinary changes go ahead without an approval each; Jarvis asks about strategy.
+  const pilotButton = document.getElementById("pilot");
+  let pilotOn = false;
+  function showPilot(r) {
+    pilotButton.hidden = !r.available;
+    pilotOn = Boolean(r.on);
+    pilotButton.setAttribute("aria-pressed", String(pilotOn));
+    pilotButton.textContent = pilotOn ? "PILOT ON" : "PILOT";
+  }
+  async function pilotLoop() {
+    for (;;) {
+      if (getToken()) { try { showPilot(await api("/api/autopilot")); } catch {} }
+      await sleep(30000);
+    }
+  }
+  pilotButton.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/autopilot", { on: !pilotOn });
+      showPilot(r);
+      say("ai folder", r.on ? "Autopilot is on: I make ordinary changes without asking, and ask you only about strategy. Pushing, deleting, system settings, secrets and anything that sends still ask."
+                            : "Autopilot is off: every change waits for your APPROVE.");
+    } catch (err) { say("ai warn", `Autopilot: ${err.message}`); }
+  });
+  pilotLoop();
 
   if (!getToken()) gate.classList.add("open");
   else start();

@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from jarvis.brain import autopilot as autopilot_mod
 from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
                           watchdog)
 from jarvis.brain import artifacts as artifact_store
@@ -309,6 +310,18 @@ class ApprovalAsk(BaseModel):
 
 class ApprovalAnswer(BaseModel):
     approve: bool
+    answer: str = Field(default="", max_length=1000)  # a question's chosen option or the user's own words
+
+
+class QuestionAsk(BaseModel):
+    """A strategy question from the ask_user tool (approve_mcp.py)."""
+    question: str = Field(min_length=1, max_length=400)
+    options: list[str] = Field(default_factory=list, max_length=8)
+    context: str = Field(default="", max_length=2000)
+
+
+class AutopilotSetting(BaseModel):
+    on: bool
 
 
 class MakeFile(BaseModel):
@@ -637,13 +650,36 @@ def create_app(
         """Blocks (on a worker thread) until the user answers or the approval expires."""
         return store().ask(request.tool_name, request.input)
 
+    @app.post("/api/questions/ask", dependencies=[Depends(require_approval_secret)])
+    def ask_question(request: QuestionAsk) -> dict[str, str]:
+        """Blocks until the user answers the question, leaves it to Jarvis, or it expires."""
+        return {"text": store().question(request.question, request.options, request.context)}
+
+    def autopilot_state() -> dict[str, object]:
+        pilot = approval_store.autopilot if approval_store is not None else None
+        if pilot is None:
+            return {"available": False, "on": False, "recent": []}
+        return {"available": True, "on": pilot.is_on(), "recent": pilot.recent(10)}
+
+    @app.get("/api/autopilot", dependencies=[Depends(require_token)])
+    def get_autopilot() -> dict[str, object]:
+        return autopilot_state()
+
+    @app.post("/api/autopilot", dependencies=[Depends(require_token)])
+    def set_autopilot(request: AutopilotSetting) -> dict[str, object]:
+        pilot = approval_store.autopilot if approval_store is not None else None
+        if pilot is None:
+            raise HTTPException(status_code=503, detail="autopilot needs changes on, on this Brain")
+        pilot.set_on(request.on)
+        return autopilot_state()
+
     @app.get("/api/approvals", dependencies=[Depends(require_token)])
     def list_approvals() -> list[dict[str, object]]:
         return [] if approval_store is None else [a.to_json() for a in approval_store.pending()]
 
     @app.post("/api/approvals/{approval_id}", dependencies=[Depends(require_token)])
     def answer_approval(approval_id: str, request: ApprovalAnswer) -> dict[str, object]:
-        decided = store().decide(approval_id, request.approve)
+        decided = store().decide(approval_id, request.approve, request.answer)
         if decided is None:
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
@@ -831,7 +867,8 @@ def create_app(
     return app
 
 
-def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.TaskQueue, tasks.ClaudeCode]:
+def _task_queue(settings: Settings, approval_secret: str = "",
+                pilot: autopilot_mod.Autopilot | None = None) -> tuple[tasks.TaskQueue, tasks.ClaudeCode]:
     """Claude Code works from the vault when there is one, with the code projects added beside it.
     With an approval secret (the desktop with changes on) it may also change things, each after an approval."""
     from jarvis.brain.approve_mcp import write_config
@@ -887,6 +924,7 @@ def _task_queue(settings: Settings, approval_secret: str = "") -> tuple[tasks.Ta
         skills_plugin=data / "skills-plugin" if skills_dir is not None else None,
         skills_imported=data / "imported-skills",
         artifacts_dir=artifacts_dir,
+        autopilot=pilot.is_on if pilot is not None and changes else None,
     )
     local = OllamaChat(settings.local_model, memory) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
@@ -1019,7 +1057,10 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 2
     approval_secret = secrets.token_urlsafe(32) if settings.changes else ""
-    queue, agent = _task_queue(settings, approval_secret)
+    # Autopilot (autopilot.py): ordinary changes without an approval each, only where changes are on.
+    pilot = (autopilot_mod.Autopilot(settings.data_dir)
+             if approval_secret and not settings.backup and not settings.beta else None)
+    queue, agent = _task_queue(settings, approval_secret, pilot)
     uploads_dir = settings.data_dir / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     uploads.clean(uploads_dir)
@@ -1043,7 +1084,7 @@ def main() -> int:
                                       runs=queue.run_log, routines=routine_store)
         threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
     tasks_today = daily_mod.DailyCoordinator(markers, sync_client)
-    approval_store = approvals.ApprovalStore() if approval_secret else None
+    approval_store = approvals.ApprovalStore(autopilot=pilot) if approval_secret else None
 
     def listen() -> bool:
         """This computer reads Telegram: the desktop always, the laptop while the desktop is unreachable."""

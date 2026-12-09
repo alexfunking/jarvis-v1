@@ -41,7 +41,8 @@ from typing import Final, Protocol, runtime_checkable
 
 from jarvis.brain import connectors as connector_mod
 from jarvis.brain import limits
-from jarvis.brain.approvals import BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, MAKE_FILE_TOOL, PROMPT_TOOL, PROPOSE_TOOL, ROUTINE_TOOLS
+from jarvis.brain.approvals import (BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, MAKE_FILE_TOOL, PROMPT_TOOL, PROPOSE_TOOL,
+                                    QUESTION_TOOL, ROUTINE_TOOLS)
 from jarvis.brain.mcps import MCPS_DIR, McpRegistry, RunMcps
 from jarvis.brain.artifacts import LivePage, live_instructions
 from jarvis.brain.artifacts import allow_rule as artifact_rule
@@ -80,6 +81,23 @@ ROUTINE_INSTRUCTIONS: Final = (
     "tomorrow at 9), set it with the schedule tool instead of only promising: remind for a message, task for work "
     "you do then. Times are the user's local time. Confirm in one line what you set and when; list_routines and "
     "cancel_routine show and remove them. Never schedule anything the user did not ask for."
+)
+QUESTION_INSTRUCTIONS: Final = (
+    "Questions: when a request holds a real choice of strategy that you cannot settle from what the user wrote, "
+    "such as which approach, how far to go, or which tradeoff, ask with the ask_user tool before you build, the "
+    "way a careful engineer asks before starting: one to three short questions in one go, each with two to four "
+    "options and your recommendation first. Never use it to approve code or a single edit, and do not ask what you "
+    "can decide yourself; when the most likely reading is clear, act on it and say which reading you took."
+)
+AUTOPILOT_INSTRUCTIONS: Final = (
+    "Autopilot is on, and it overrides what was said above about approving each change: your edits and commands "
+    "run without the user approving each one. Only guarded actions still wait for an approval: pushing, deleting "
+    "files or branches, discarding work, system settings, stopping programs, secrets, files outside the home "
+    "folder, and anything that sends or publishes, so avoid them unless the request needs them. Do not ask the user "
+    "about code; settle real choices of strategy with ask_user, then finish the whole task. In the code projects "
+    "work on a new git branch, run the tests, and commit your own work there with a clear message, never the "
+    "uncommitted work of others, and never push. End with what you changed and the choices you made, so the user "
+    "can redirect you."
 )
 MEMORY_DIR: Final = "02_Projects/Jarvis/Memory"  # inside the vault
 MEMORY_INDEX: Final = "Jarvis Memory.md"
@@ -590,6 +608,8 @@ class ClaudeCode:
     # Live pages (artifacts.py): their vault data files, which Jarvis updates without an approval.
     live: tuple[LivePage, ...] = ()
     web: bool = False  # WebSearch and WebFetch for chat requests (WEB_TOOLS)
+    # Autopilot (autopilot.py): read before each request; on, the system prompt says changes need no approval.
+    autopilot: Callable[[], bool] | None = None
     exe: str | None = field(default_factory=find_claude)
     _runs: Runs = field(default_factory=lambda: Runs(), repr=False, compare=False)
 
@@ -656,6 +676,8 @@ class ClaudeCode:
         routines = workshop and changes and self.approvals_config is not None
         if routines:
             allowed += ROUTINE_TOOLS  # setting a routine is free; what it does later still asks
+            allowed.append(QUESTION_TOOL)  # a strategy question to the user is never a change
+        piloted = routines and self.autopilot is not None and self.autopilot()
         files = routines and artifacts is not None
         if files:
             allowed.append(MAKE_FILE_TOOL)  # a file from his own artifact, made by the Brain
@@ -685,7 +707,8 @@ class ClaudeCode:
         parts = (self.instructions, TEAM_INSTRUCTIONS if team else "", SKILL_INSTRUCTIONS if skills else "",
                  artifact_instructions(artifacts, files) if artifacts else "", self.mcp_instructions if mcp_tools else "",
                  WEB_INSTRUCTIONS if web else "", own_mcps.instructions if own_mcps is not None else "",
-                 ROUTINE_INSTRUCTIONS if routines else "",
+                 ROUTINE_INSTRUCTIONS if routines else "", QUESTION_INSTRUCTIONS if routines else "",
+                 AUTOPILOT_INSTRUCTIONS if piloted else "",
                  workspace_instructions(workspace, changes) if workspace is not None else "",
                  connector_mod.INSTRUCTIONS if connected else "", live_instructions(list(live)),
                  BROWSER_INSTRUCTIONS if browsing else "")
@@ -810,7 +833,9 @@ class ClaudeCode:
         if self.skills_dir is not None and self.skills_plugin is not None:
             plugin = self.skills_plugin.with_name(f"{self.skills_plugin.name}-{run_id}")
             try:  # the skills as they are now, including any Jarvis made in the last request
-                build_skills_plugin(self.skills_dir, plugin, self.skills_imported)
+                # With the CLI's own sign-in (connectors) the account's skills load by themselves, so the copies
+                # in imported-skills would only show every skill twice.
+                build_skills_plugin(self.skills_dir, plugin, None if self.connectors else self.skills_imported)
             except OSError:
                 plugin = None  # the shared copy still loads
         own_mcps = self.prepare_mcps(run_id)

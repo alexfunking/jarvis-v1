@@ -34,7 +34,7 @@ NOTHING_SAID_SECONDS: Final = 6.0
 MAX_SECONDS: Final = 30.0
 FOLLOW_SECONDS: Final = 6.0
 OPEN_SECONDS: Final = 10.0  # no window polled for this long: the microphone closes
-MUTE_SECONDS: Final = 180.0  # a page that muted the ears and then vanished does not keep them deaf
+MUTE_SECONDS: Final = 90.0  # a page that muted the ears and then vanished (or lost the unmute) keeps them deaf no longer
 KEEP_EVENTS: Final = 20
 
 Transcriber = Callable[[Path], "str | None"]

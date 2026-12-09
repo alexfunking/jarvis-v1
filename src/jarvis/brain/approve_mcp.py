@@ -27,6 +27,8 @@ from jarvis.brain.approvals import (
     LIST_ROUTINES_TOOL_NAME,
     MAKE_FILE_TOOL_NAME,
     PROPOSE_TOOL_NAME,
+    QUESTION_TIMEOUT_SECONDS,
+    QUESTION_TOOL_NAME,
     SCHEDULE_TOOL_NAME,
     SERVER_NAME,
     TOOL_NAME,
@@ -104,6 +106,15 @@ def browser_call(url: str, secret: str, payload: Mapping[str, object], client: h
                      client)
 
 
+def question_call(url: str, secret: str, question: str, options: list[str], context: str,
+                  client: httpx.Client | None = None) -> str:
+    if not url or not secret:
+        return "The user cannot be asked here: decide yourself, and say what you chose and why."
+    return ask_brain(url, secret, {"question": question, "options": options, "context": context},
+                     QUESTION_TIMEOUT_SECONDS + 30,
+                     "The Jarvis Brain could not be asked: decide yourself, and say what you chose and why.", client)
+
+
 def brain_route(approval_url: str, route: str) -> str:
     """Another route on the same Brain as the approval route."""
     return approval_url.rsplit("/api/", 1)[0] + route
@@ -125,7 +136,8 @@ def write_config(path: Path, url: str, secret: str, python: str,
                     "JARVIS_MCP_PROPOSE_URL": propose_url(url),
                     "JARVIS_ROUTINES_URL": brain_route(url, "/api/routines/tool"),
                     "JARVIS_FILES_URL": brain_route(url, "/api/files/make"),
-                    "JARVIS_BROWSER_URL": brain_route(url, "/api/browser/tool")},
+                    "JARVIS_BROWSER_URL": brain_route(url, "/api/browser/tool"),
+                    "JARVIS_QUESTIONS_URL": brain_route(url, "/api/questions/ask")},
         }
     servers.update(extra or {})
     config = {"mcpServers": servers}
@@ -181,6 +193,16 @@ def build_server() -> StdioServer:
         name, a .md (or, for a PDF only, an .html) in the artifacts folder. format: docx, xlsx, pptx or pdf. The
         file is written next to it with the same name and offered to the user as a download."""
         return make_file_call(files_url, secret, source, format)
+
+    questions_url = os.environ.get("JARVIS_QUESTIONS_URL", "")
+
+    @server.tool(name=QUESTION_TOOL_NAME)
+    def ask_user(question: str, options: list[str], context: str = "") -> str:
+        """Ask the user one decision about strategy before you build it: which approach, how far to go, which
+        tradeoff. Give two to four short options, your recommendation first and marked (recommended). context:
+        one or two sentences on why it matters. Never ask the user to approve code or a single edit. Waits up to
+        ten minutes; returns the answer, or tells you to go with your recommendation."""
+        return question_call(questions_url, secret, question, options, context)
 
     browser_url = os.environ.get("JARVIS_BROWSER_URL", "")
 

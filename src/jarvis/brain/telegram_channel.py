@@ -30,7 +30,7 @@ import httpx
 
 from jarvis.brain.artifacts import file_path as artifact_file
 from jarvis.brain import uploads
-from jarvis.brain.approvals import PENDING, ApprovalStore
+from jarvis.brain.approvals import PENDING, QUESTION, ApprovalStore
 from jarvis.brain.mcps import McpRegistry, summary_lines
 from jarvis.brain.routines import RoutineStore
 from jarvis.brain.workspace import Workspaces
@@ -56,7 +56,8 @@ HELP: Final = (
     "When I want to change something you get APPROVE and REJECT buttons here. /bg at the start runs a long job "
     "and messages you when it's done. Ask me to remind you or do something at a time; /routines lists them. "
     "/folder <path> sets this chat's working folder and /trust lets me change things in it without asking; "
-    "/stop stops what I'm doing. /mcps lists the tools I made."
+    "/stop stops what I'm doing. /mcps lists the tools I made. "
+    "/autopilot on or off: on, I make ordinary changes without asking and only ask you about strategy."
 )
 
 
@@ -329,6 +330,9 @@ class TelegramChannel:
             for routine in active:
                 self._api.send(self._chat, routine.describe(), [("CANCEL", f"rt:{routine.id}")])
             return
+        if text.split(" ")[0] == "/autopilot":
+            self._api.send(self._chat, self._autopilot_command(text.partition(" ")[2].strip().lower()))
+            return
         if text == "/mcps":
             lines = summary_lines(self._mcps.infos()) if self._mcps is not None else ["MCP servers are off here."]
             self._api.send(self._chat, "\n".join(lines))
@@ -417,15 +421,26 @@ class TelegramChannel:
         for approval_id, approval in pending.items():
             if approval_id in self._announced:
                 continue
-            text = f"APPROVAL NEEDED · {approval.summary}\n\n{approval.detail[:3000]}"
-            self._announced[approval_id] = self._api.send(
-                self._chat, text, [("APPROVE", f"ap:{approval_id}:y"), ("REJECT", f"ap:{approval_id}:n")])
+            if approval.kind == QUESTION:
+                text = f"❓ {approval.summary}" + (f"\n\n{approval.detail[:3000]}" if approval.detail else "")
+                buttons = [(option[:60], f"ap:{approval_id}:o{n}") for n, option in enumerate(approval.options)]
+                buttons.append(("YOUR CALL", f"ap:{approval_id}:n"))
+            else:
+                text = f"APPROVAL NEEDED · {approval.summary}\n\n{approval.detail[:3000]}"
+                buttons = [("APPROVE", f"ap:{approval_id}:y"), ("REJECT", f"ap:{approval_id}:n")]
+            self._announced[approval_id] = self._api.send(self._chat, text, buttons)
         for approval_id in [a for a in self._announced if a not in pending]:
             message_id = self._announced.pop(approval_id)
             found = self._approvals.get(approval_id)
             state = found.state if found is not None else "expired"
             if state != PENDING and message_id:
-                self._quietly(lambda: self._api.edit_text(self._chat, message_id, f"Approval {state}."))
+                if found is not None and found.kind == QUESTION:
+                    reply = (found.answer if found.answer and state == "approved"
+                             else "your call" if state == "rejected" else "no answer")
+                    done = f"❓ {found.summary}\n→ {reply}"
+                else:
+                    done = f"Approval {state}."
+                self._quietly(lambda: self._api.edit_text(self._chat, message_id, done))
 
     def _on_press(self, callback: Mapping[str, object]) -> None:
         callback_id = str(callback.get("id", ""))
@@ -445,9 +460,29 @@ class TelegramChannel:
         if len(parts) != 3 or parts[0] != "ap" or self._approvals is None:
             self._quietly(lambda: self._api.answer_callback(callback_id))
             return
+        asked = self._approvals.get(parts[1])
+        if asked is not None and asked.kind == QUESTION:
+            choice = parts[2][1:] if parts[2].startswith("o") else ""
+            option = asked.options[int(choice)] if choice.isdigit() and int(choice) < len(asked.options) else ""
+            answered = self._approvals.decide(parts[1], bool(option), option)
+            note = (f"→ {option}" if option else "Your call: I'll decide.") if answered is not None else "Gone."
+            self._quietly(lambda: self._api.answer_callback(callback_id, note))
+            return
         decided = self._approvals.decide(parts[1], parts[2] == "y")
         state = decided.state if decided is not None else "gone"
         self._quietly(lambda: self._api.answer_callback(callback_id, f"Approval {state}."))
+
+    def _autopilot_command(self, argument: str) -> str:
+        pilot = self._approvals.autopilot if self._approvals is not None else None
+        if pilot is None:
+            return "Autopilot is not available here: changes are off on this computer."
+        if argument in ("on", "off"):
+            pilot.set_on(argument == "on")
+        if pilot.is_on():
+            return ("Autopilot is ON: I make ordinary edits and run commands without asking, and ask you only about "
+                    "strategy. Pushing, deleting, system settings, secrets and anything that sends still ask. "
+                    "/autopilot off to stop.")
+        return "Autopilot is OFF: every change waits for your APPROVE. /autopilot on to change that."
 
     # ---- running ----------------------------------------------------------------------------------------------
     def run_forever(self) -> None:
