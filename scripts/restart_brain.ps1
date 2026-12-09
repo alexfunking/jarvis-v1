@@ -2,6 +2,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restart_brain.ps1
 # Stops the 'Jarvis Brain' task, ends anything left from this checkout, starts the task again and waits
 # until /api/role answers (401 without a token means it is up).
+param([switch]$StopOnly)  # -StopOnly: stop the Brain and leave it stopped (update_jarvis.ps1 runs uv sync meanwhile)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $venv = Join-Path $repo '.venv'
@@ -21,6 +22,7 @@ $left = Get-CimInstance Win32_Process | Where-Object {
 foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 Write-Output "Stopped the task and $(@($left).Count) process(es)."
 Start-Sleep -Seconds 2
+if ($StopOnly) { exit 0 }
 
 Start-ScheduledTask -TaskName 'Jarvis Brain'
 for ($i = 0; $i -lt 45; $i++) {
