@@ -3,7 +3,7 @@
 The audio never leaves the computer. The model loads once, on the first clip (the first start downloads it into
 the Hugging Face cache), and a lock keeps the hands-free listener and Telegram from loading it twice. A clip that
 the local model cannot read at all falls back to Gemini when that is set up, so a missing model never silences
-Jarvis. Measured on this desktop (Ryzen-class CPU, int8): `base` about 0.7 s for a 4 s clip, `small` about 2 s.
+Jarvis. Measured on the laptop (AMD integrated graphics, so CPU only; int8): `base` about 0.7 s for a 4 s clip, `small` about 2 s.
 """
 
 from __future__ import annotations
