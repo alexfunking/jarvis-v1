@@ -19,18 +19,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 /**
- * Jarvis on the phone. The HUD page is served by the Brain on the desktop over Tailscale (HTTPS, tailnet only);
- * this app is its window: the page's own sign-in (a six-digit pairing code), its chat, approvals and questions
- * are all there. The native layer adds what a web page cannot: microphone permission as an app, and later the
- * push, the incoming-call screen and the assistant role (roadmap Phase U, step P).
+ * Jarvis on the phone. The HUD page is served by a Brain over Tailscale (HTTPS, tailnet only); this app is its
+ * window: the page's own sign-in (a six-digit pairing code), its chat, approvals and questions are all there.
+ * The native layer adds what a web page cannot: microphone permission as an app, and later the push, the
+ * incoming-call screen and the assistant role (roadmap Phase U, step P).
  *
- * The WebView may load only the address the user set, over HTTPS; every other link opens in the browser.
+ * Two computers each run a full Jarvis: the laptop first, then the desktop. The app uses the first one that
+ * answers and moves to the other when it stops. Each has its own sign-in, so the first time on each one asks
+ * for a pairing code. No paid cloud keys: without a computer there is no Jarvis.
+ *
+ * The WebView may load only those addresses, over HTTPS; every other link opens in the browser.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private var pendingMic: PermissionRequest? = null
+    private var current: String? = null
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingMic
@@ -41,7 +49,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val prefs get() = getSharedPreferences("jarvis", MODE_PRIVATE)
-    private val address: String? get() = prefs.getString("address", null)
+
+    /** In order of preference: the laptop, then the desktop. One address per line in the settings. */
+    private val addresses: List<String>
+        get() = parse(prefs.getString("addresses", null) ?: DEFAULT_ADDRESSES.joinToString(LINE))
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,14 +75,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) showLoadError(error.description.toString())
+                if (request.isForMainFrame) connect(error.description.toString(), skip = current)
             }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 val wantsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                 if (!wantsMic || !sameHost(request.origin)) {
-                    request.deny()  // only the microphone, only for the Jarvis address
+                    request.deny()  // only the microphone, only for a Jarvis address
                     return
                 }
                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
@@ -89,47 +100,81 @@ class MainActivity : AppCompatActivity() {
                 if (web.canGoBack()) web.goBack() else finish()
             }
         })
-        val saved = address
-        if (saved == null) askAddress() else web.loadUrl(saved)
+        connect()
     }
 
-    private fun sameHost(uri: Uri): Boolean {
-        val own = address?.let { Uri.parse(it) } ?: return false
-        return uri.scheme == "https" && uri.host.equals(own.host, ignoreCase = true)
+    /** Opens the first computer that answers; `skip` is the one that just failed. */
+    private fun connect(reason: String? = null, skip: String? = null) {
+        thread {
+            val up = addresses.filter { it != skip }.firstOrNull { answers(it) }
+            runOnUiThread {
+                if (up != null) {
+                    current = up
+                    web.loadUrl(up)
+                } else {
+                    showLoadError(reason ?: "Neither the laptop nor the desktop answers.")
+                }
+            }
+        }
     }
 
-    /** Where the Brain is. HTTPS only: Tailscale's own certificate, so there is no clear-text traffic. */
-    private fun askAddress(error: String? = null) {
+    /** Is the Brain there? Without the token it answers 401, which counts: it is up. */
+    private fun answers(address: String): Boolean = try {
+        val connection = URL("$address/api/role").openConnection() as HttpURLConnection
+        connection.connectTimeout = 3000
+        connection.readTimeout = 3000
+        val code = connection.responseCode
+        connection.disconnect()
+        code in 200..499
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun sameHost(uri: Uri): Boolean =
+        uri.scheme == "https" && addresses.any { Uri.parse(it).host.equals(uri.host, ignoreCase = true) }
+
+    private fun parse(text: String): List<String> =
+        text.lines().map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+
+    /** The computers, one HTTPS address per line; the first is tried first. */
+    private fun askAddresses(error: String? = null) {
         val field = EditText(this).apply {
-            setText(address ?: "https://desktop-1ebp0hu.tail275e68.ts.net")
-            setSingleLine()
+            setText(addresses.joinToString(LINE))
             setSelection(text.length)
         }
         AlertDialog.Builder(this)
-            .setTitle("Jarvis address")
-            .setMessage(error ?: "The Brain's HTTPS address on your tailnet.")
+            .setTitle("Jarvis computers")
+            .setMessage(error ?: "One HTTPS address per line: the laptop first, then the desktop.")
             .setView(field)
-            .setCancelable(address != null)
-            .setPositiveButton("Connect") { _, _ ->
-                val typed = field.text.toString().trim().trimEnd('/')
-                val uri = Uri.parse(typed)
-                if (uri.scheme != "https" || uri.host.isNullOrEmpty()) {
-                    askAddress("It must start with https:// and name the computer.")
+            .setPositiveButton("Save") { _, _ ->
+                val lines = parse(field.text.toString())
+                val bad = lines.any { Uri.parse(it).let { u -> u.scheme != "https" || u.host.isNullOrEmpty() } }
+                if (lines.isEmpty() || bad) {
+                    askAddresses("Each line must start with https:// and name a computer.")
                 } else {
-                    prefs.edit().putString("address", typed).apply()
-                    web.loadUrl(typed)
+                    prefs.edit().putString("addresses", lines.joinToString(LINE)).apply()
+                    connect()
                 }
             }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showLoadError(reason: String) {
         AlertDialog.Builder(this)
             .setTitle("Cannot reach Jarvis")
-            .setMessage("$reason\n\nIs the phone on Tailscale, and is the desktop on?")
-            .setPositiveButton("Retry") { _, _ -> web.reload() }
-            .setNeutralButton("Change address") { _, _ -> askAddress() }
+            .setMessage(reason + LINE + LINE + "Is the phone on Tailscale, and is the laptop or the desktop on?")
+            .setPositiveButton("Retry") { _, _ -> connect() }
+            .setNeutralButton("Change addresses") { _, _ -> askAddresses() }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    companion object {
+        private const val LINE = "\n"
+        val DEFAULT_ADDRESSES = listOf(
+            "https://alex-computer.tail275e68.ts.net",  // the laptop
+            "https://desktop-1ebp0hu.tail275e68.ts.net",  // the desktop
+        )
     }
 }
