@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from jarvis.brain import autopilot as autopilot_mod
+from jarvis.brain.secret_intake import SecretInbox
 from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
                           watchdog)
 from jarvis.brain import artifacts as artifact_store
@@ -338,6 +339,13 @@ class BrowserCall(BaseModel):
     text: str = Field(default="", max_length=browser_mod.MAX_TYPED)
 
 
+class SecretPlace(BaseModel):
+    """From the place_secret tool (approve_mcp.py)."""
+    slot: int = Field(ge=1)
+    target: str = Field(max_length=60)
+    key: str = Field(max_length=64)
+
+
 class RoutineCall(BaseModel):
     """From the schedule, list_routines and cancel_routine tools (approve_mcp.py)."""
     action: str = Field(pattern=r"^(add|list|cancel)$")
@@ -383,6 +391,7 @@ def create_app(
     daily_tasks: daily_mod.DailyCoordinator | None = None,
     mcp_registry: mcps.McpRegistry | None = None,
     routine_store: routines_mod.RoutineStore | None = None,
+    secret_inbox: SecretInbox | None = None,
     uploads_dir: Path | None = None,
     vault_dir: Path | None = None,
     transcriber: Callable[[Path], str | None] | None = None,
@@ -683,6 +692,12 @@ def create_app(
         if decided is None:
             raise HTTPException(status_code=404, detail="no such approval")
         return decided.to_json()
+
+    @app.post("/api/secrets/place", dependencies=[Depends(require_approval_secret)])
+    def place_secret(request: SecretPlace) -> dict[str, str]:
+        if secret_inbox is None:
+            return {"text": "Secret intake is off on this Brain."}
+        return {"text": secret_inbox.place(request.slot, request.target, request.key)}
 
     # Routines (routines.py): Jarvis sets them through his tools (approval secret); the user sees and cancels them.
     @app.post("/api/routines/tool", dependencies=[Depends(require_approval_secret)])
@@ -1084,6 +1099,11 @@ def main() -> int:
                                       runs=queue.run_log, routines=routine_store)
         threading.Thread(target=sync.sync_forever, args=(sync_client,), daemon=True).start()
     tasks_today = daily_mod.DailyCoordinator(markers, sync_client)
+    # Tokens pasted into a request never reach the chat: cut out and filed by place_secret (secret_intake.py).
+    secret_box = None
+    if approval_secret and not settings.backup and not settings.beta:
+        secret_box = SecretInbox(settings.data_dir, {"jarvis-env": ROOT / ".env", "jobfinder-env": settings.jobfinder_dir / ".env"})
+        queue.secrets = secret_box
     approval_store = approvals.ApprovalStore(autopilot=pilot) if approval_secret else None
 
     def listen() -> bool:
@@ -1166,6 +1186,7 @@ def main() -> int:
         daily_tasks=tasks_today,
         mcp_registry=agent.mcps,
         routine_store=routine_store,
+        secret_inbox=secret_box,
         uploads_dir=uploads_dir,
         vault_dir=settings.vault_dir,
         transcriber=hear,

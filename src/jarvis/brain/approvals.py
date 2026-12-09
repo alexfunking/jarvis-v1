@@ -46,6 +46,9 @@ MAKE_FILE_TOOL: Final = f"mcp__{SERVER_NAME}__{MAKE_FILE_TOOL_NAME}"
 # Strategy questions to the user (ask_user): allowed without an approval, answered in the HUD or on Telegram.
 QUESTION_TOOL_NAME: Final = "ask_user"
 QUESTION_TOOL: Final = f"mcp__{SERVER_NAME}__{QUESTION_TOOL_NAME}"
+# Filing a token the user pasted (secret_intake.py): the Brain holds the value, the tool names slot, target and key.
+SECRET_TOOL_NAME: Final = "place_secret"
+SECRET_TOOL: Final = f"mcp__{SERVER_NAME}__{SECRET_TOOL_NAME}"
 QUESTION_TIMEOUT_SECONDS: Final = 10 * 60
 MAX_OPTIONS: Final = 4
 # The browser's reading tools (browser.py): allowed without an approval, like WebFetch.

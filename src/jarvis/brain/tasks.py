@@ -42,8 +42,9 @@ from typing import Final, Protocol, runtime_checkable
 from jarvis.brain import connectors as connector_mod
 from jarvis.brain import limits
 from jarvis.brain.approvals import (BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, MAKE_FILE_TOOL, PROMPT_TOOL, PROPOSE_TOOL,
-                                    QUESTION_TOOL, ROUTINE_TOOLS)
+                                    QUESTION_TOOL, ROUTINE_TOOLS, SECRET_TOOL)
 from jarvis.brain.mcps import MCPS_DIR, McpRegistry, RunMcps
+from jarvis.brain.secret_intake import SecretInbox
 from jarvis.brain.artifacts import LivePage, live_instructions
 from jarvis.brain.artifacts import allow_rule as artifact_rule
 from jarvis.brain.artifacts import changed as artifacts_changed
@@ -677,6 +678,7 @@ class ClaudeCode:
         if routines:
             allowed += ROUTINE_TOOLS  # setting a routine is free; what it does later still asks
             allowed.append(QUESTION_TOOL)  # a strategy question to the user is never a change
+            allowed.append(SECRET_TOOL)  # files a pasted token into a fixed env file; the value never reaches him
         piloted = routines and self.autopilot is not None and self.autopilot()
         files = routines and artifacts is not None
         if files:
@@ -1008,6 +1010,7 @@ class TaskQueue:
         workspaces: Workspaces | None = None,  # each chat's working folder (workspace.py)
     ) -> None:
         self.workspaces = workspaces
+        self.secrets: SecretInbox | None = None  # tokens pasted into a request are cut out (secret_intake.py)
         self._hold = hold
         # Alerts (watchdog.Alerts.event): a usage limit or a broken login, said once to the user.
         self.notify: Callable[[str, str], None] | None = None
@@ -1030,6 +1033,8 @@ class TaskQueue:
 
     def submit(self, prompt: str, conversation_id: str | None = None, start: bool = True) -> Task | None:
         """Queue a request; a missing conversation id starts a new conversation, an unknown one gives None."""
+        if self.secrets is not None:
+            prompt = self.secrets.scrub(prompt)  # before anything stores or sends the request
         background, prompt = split_background(prompt)
         if conversation_id is None:
             conversation_id = self.conversations.create(split_override(prompt)[1]).id

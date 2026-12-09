@@ -30,6 +30,7 @@ from jarvis.brain.approvals import (
     QUESTION_TIMEOUT_SECONDS,
     QUESTION_TOOL_NAME,
     SCHEDULE_TOOL_NAME,
+    SECRET_TOOL_NAME,
     SERVER_NAME,
     TOOL_NAME,
     deny,
@@ -137,7 +138,8 @@ def write_config(path: Path, url: str, secret: str, python: str,
                     "JARVIS_ROUTINES_URL": brain_route(url, "/api/routines/tool"),
                     "JARVIS_FILES_URL": brain_route(url, "/api/files/make"),
                     "JARVIS_BROWSER_URL": brain_route(url, "/api/browser/tool"),
-                    "JARVIS_QUESTIONS_URL": brain_route(url, "/api/questions/ask")},
+                    "JARVIS_QUESTIONS_URL": brain_route(url, "/api/questions/ask"),
+                    "JARVIS_SECRETS_URL": brain_route(url, "/api/secrets/place")},
         }
     servers.update(extra or {})
     config = {"mcpServers": servers}
@@ -193,6 +195,17 @@ def build_server() -> StdioServer:
         name, a .md (or, for a PDF only, an .html) in the artifacts folder. format: docx, xlsx, pptx or pdf. The
         file is written next to it with the same name and offered to the user as a download."""
         return make_file_call(files_url, secret, source, format)
+
+    secrets_url = os.environ.get("JARVIS_SECRETS_URL", "")
+
+    @server.tool(name=SECRET_TOOL_NAME)
+    def place_secret(slot: int, target: str, key: str) -> str:
+        """File a secret the user pasted (a request shows it as [secret N: kind]) into an env file. slot: N.
+        target: jarvis-env (the Brain's .env), jobfinder-env, or mcp:<server name> for that server's secrets file.
+        key: the variable name in UPPER_SNAKE_CASE, like JARVIS_TELEGRAM_TOKEN. You never see the value, and you
+        never write a secret anywhere else: not the vault, not memory, not a skill."""
+        return ask_brain(secrets_url, secret, {"slot": slot, "target": target, "key": key}, 30,
+                         "The Jarvis Brain could not be asked; nothing was written.")
 
     questions_url = os.environ.get("JARVIS_QUESTIONS_URL", "")
 
