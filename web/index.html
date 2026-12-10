@@ -2047,6 +2047,10 @@
       dropEarsHint();
       earsHint = say("ai folder", e.follow ? "🎤 Go on, I'm listening…" : "🎤 Yes? I'm listening…");
       window.jarvisState("listening");
+    } else if (e.type === "stopped") {
+      dropEarsHint();
+      earsHint = say("ai folder", "🎤 Got it, transcribing…");
+      window.jarvisState("thinking");
     } else if (e.type === "heard") {
       dropEarsHint();
       input.value = e.text;

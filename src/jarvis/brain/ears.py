@@ -49,7 +49,7 @@ class Endpointer:
     def __init__(self, silence: float = SILENCE_SECONDS, nothing: float = NOTHING_SAID_SECONDS) -> None:
         self.silence, self.nothing = silence, nothing
         self.floor: float | None = None
-        self.peak = self.level = self.high = self.quiet = self.elapsed = 0.0
+        self.peak = self.level = self.high = self.quiet = self.low = self.elapsed = 0.0
         self.spoke = False
 
     def feed(self, rms: float, seconds: float) -> str | None:
@@ -66,7 +66,10 @@ class Endpointer:
             self.spoke, self.quiet = True, 0.0
         if self.spoke:
             self.quiet = self.quiet + seconds if self.level < self.floor + (self.peak - self.floor) * 0.25 else 0.0
-            if self.quiet >= self.silence:
+            # a floor that sank during a lull can leave steady room noise above that line for ever: a long stretch well
+            # under the sentence's peak ends it too
+            self.low = self.low + seconds if self.level < self.peak * 0.4 else 0.0
+            if self.quiet >= self.silence or self.low >= self.silence * 2:
                 return "stop"
         elif self.elapsed >= self.nothing:
             return "cancel"
@@ -278,6 +281,7 @@ class Ears:
             if self.transcriber is None:
                 self._emit("error", message="speech to text needs Gemini (agy) on this computer")
                 continue
+            self._emit("stopped")  # the page stops saying "listening": the sentence is over, now it is transcribed
             with self._lock:
                 self._busy = True
             self.state = "transcribing"
