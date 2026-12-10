@@ -253,13 +253,27 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Opens the Tailscale app, so its switch can be turned on. The app cannot switch another app's VPN itself. */
+    private fun openTailscale() {
+        val intent = packageManager.getLaunchIntentForPackage("com.tailscale.ipn")
+        if (intent != null) {
+            startActivity(intent)
+        } else {
+            AlertDialog.Builder(this).setTitle("Tailscale is not installed")
+                .setMessage("Install the Tailscale app and sign in, then try again.").setPositiveButton("OK", null).show()
+        }
+    }
+
     private fun showLoadError(reason: String) {
         AlertDialog.Builder(this)
             .setTitle("Cannot reach Jarvis")
-            .setMessage(reason + LINE + LINE + "Is the phone on Tailscale, and is the laptop or the desktop on?")
+            .setMessage(
+                reason + LINE + LINE + "Is the phone on Tailscale, and is the laptop or the desktop on?" + LINE + LINE +
+                    "Tip: turn on Always-on VPN for Tailscale in Android's VPN settings, and it is already connected next time.",
+            )
             .setPositiveButton("Retry") { _, _ -> connect() }
             .setNeutralButton("Change addresses") { _, _ -> askAddresses() }
-            .setNegativeButton("Close", null)
+            .setNegativeButton("Open Tailscale") { _, _ -> openTailscale() }
             .show()
     }
 
