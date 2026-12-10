@@ -130,8 +130,17 @@ class ApprovalStore:
         self._clock = clock
         self._timeout = timeout
         self.autopilot = autopilot
+        self._listeners: list[Callable[[str], None]] = []
         self._items: OrderedDict[str, Approval] = OrderedDict()
         self._changed = threading.Condition()
+
+    def subscribe(self, listener: Callable[[str], None]) -> None:
+        """Be told ("opened" or "closed") whenever a request starts or stops waiting: the push to the phone."""
+        self._listeners.append(listener)
+
+    def _fire(self, event: str) -> None:
+        for listener in list(self._listeners):  # each on its own thread: a slow listener never holds the store
+            threading.Thread(target=listener, args=(event,), daemon=True).start()
 
     def open(self, tool: str, tool_input: Mapping[str, object]) -> Approval:
         return self.open_custom(tool, *describe(tool, tool_input))
@@ -148,6 +157,7 @@ class ApprovalStore:
             while len(self._items) > KEEP:
                 self._items.popitem(last=False)
             self._changed.notify_all()
+        self._fire("opened")
         return approval
 
     def get(self, approval_id: str) -> Approval | None:
@@ -169,6 +179,7 @@ class ApprovalStore:
             decided = replace(current, state=APPROVED if approve else REJECTED, answer=answer.strip()[:1000])
             self._items[approval_id] = decided
             self._changed.notify_all()
+            self._fire("closed")
             return decided
 
     def wait(self, approval_id: str, poll: float = 1.0) -> str:
@@ -239,4 +250,5 @@ class ApprovalStore:
             current = replace(current, state=EXPIRED)
             self._items[approval_id] = current
             self._changed.notify_all()
+            self._fire("closed")
         return current
