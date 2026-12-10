@@ -32,6 +32,7 @@ from typing import Final, Protocol
 REMIND: Final = "remind"
 TASK: Final = "task"
 KINDS: Final = (REMIND, TASK)
+QUIET: Final = "NO_CHANGE"  # a task's whole answer when it has nothing to tell: it is not sent to Telegram
 DAY_NAMES: Final = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 TIME_RE: Final = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 DATE_RE: Final = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -314,7 +315,9 @@ class Scheduler:
                 ok = True
             else:
                 ok, answer = self.run_task(routine.text)
-                self.send(f"🗓 {routine.text}\n\n{answer}")
+                # A task that found nothing to report answers exactly QUIET: it is done, and nothing is sent.
+                if answer.strip() != QUIET:
+                    self.send(f"🗓 {routine.text}\n\n{answer}")
         except Exception as exc:  # noqa: BLE001 - one bad routine must not stop the others
             print(f"routine {routine.id} failed: {type(exc).__name__}", file=sys.stderr)
         finally:

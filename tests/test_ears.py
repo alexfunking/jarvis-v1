@@ -79,8 +79,8 @@ def test_hey_jarvis_then_a_sentence_is_heard_and_the_clip_deleted(tmp_path: Path
     ears, clips = make(tmp_path, quiet(10) + [WAKE] + speech(12) + quiet(30) + quiet(5))
     ears._session()
     events = events_after(ears, "heard")
-    assert [e["type"] for e in events] == ["wake", "heard"]
-    assert events[0]["follow"] is False and events[1]["text"] == "what is on my calendar"
+    assert [e["type"] for e in events] == ["wake", "stopped", "heard"]
+    assert events[0]["follow"] is False and events[2]["text"] == "what is on my calendar"
     assert clips and clips[0][:4] == b"RIFF"
     assert not list((tmp_path / "voice").iterdir())  # the WAV went right after transcribing
 
@@ -108,7 +108,7 @@ def test_muted_while_jarvis_speaks_and_a_follow_up_needs_no_wake_word(tmp_path: 
     ears.follow()
     ears._session()
     events = events_after(ears, "heard")
-    assert [e["type"] for e in events] == ["wake", "heard"] and events[0]["follow"] is True
+    assert [e["type"] for e in events] == ["wake", "stopped", "heard"] and events[0]["follow"] is True
 
 
 def test_a_heard_sentence_goes_to_one_window_only(tmp_path: Path) -> None:
@@ -117,7 +117,7 @@ def test_a_heard_sentence_goes_to_one_window_only(tmp_path: Path) -> None:
     first = events_after(ears, "heard")
     second = ears.poll(0)["events"]
     assert any(e["type"] == "heard" for e in first)
-    assert isinstance(second, list) and [e["type"] for e in second] == ["wake"]
+    assert isinstance(second, list) and [e["type"] for e in second] == ["wake", "stopped"]
     assert ears.poll(-1)["events"] == []  # a new window only learns the sequence number
 
 
@@ -174,3 +174,9 @@ def test_the_routes_need_the_token_and_keep_the_setting(tmp_path: Path) -> None:
     off = TestClient(create_app(TOKEN, lambda: status.Status([], None, None), lambda: [], lambda k, n: False, queue))
     assert off.get("/api/ears/events", headers=AUTH).json()["available"] is False
     assert off.post("/api/ears", json={"on": True}, headers=AUTH).status_code == 503
+
+
+def test_the_endpointer_stops_when_room_noise_stays_above_a_sunken_floor() -> None:
+    end = Endpointer()
+    feed = [0.002] * 6 + [0.03] * 15 + [0.010] * 80  # the floor dipped to 0.002; the room sits at 0.010 afterwards
+    assert "stop" in [end.feed(rms, 0.08) for rms in feed]

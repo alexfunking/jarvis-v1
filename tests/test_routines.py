@@ -301,3 +301,13 @@ def test_a_scheduler_thread_survives_a_bad_tick(tmp_path: Path) -> None:
     thread.start()
     time.sleep(0.05)
     assert thread.is_alive()
+
+
+def test_a_task_answering_no_change_sends_nothing(tmp_path: Path) -> None:
+    scheduler, store, sent, ran = _scheduler(tmp_path, datetime(2026, 12, 3, 10, 0, 30).astimezone(),
+                                             answer=(True, routines.QUIET))
+    added = store.add("task", "refresh the study dashboard", "10:00", (), "2026-12-03")
+    scheduler.tick()
+    assert ran == ["refresh the study dashboard"] and sent == []
+    found = store.get(added.id) if isinstance(added, routines.Routine) else None
+    assert found is not None and found.done

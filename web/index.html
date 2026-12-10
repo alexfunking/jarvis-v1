@@ -14,7 +14,7 @@
 <script defer src="/vendor/katex/katex.min.js"></script>
 <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=Heebo:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
   :root {
     --bg: #050302;
@@ -28,7 +28,7 @@
     --ok: #ffc65c;
     --warn: #ff6a2b;
     --mono: "Share Tech Mono", ui-monospace, Consolas, monospace;
-    --ui: "Rajdhani", "Segoe UI", system-ui, sans-serif;
+    --ui: "Rajdhani", "Heebo", "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -45,7 +45,7 @@
     position: relative;
     height: 100vh;
     display: grid;
-    grid-template-columns: minmax(220px, 290px) 1fr minmax(220px, 290px);
+    grid-template-columns: minmax(220px, 290px) minmax(0, 1fr) minmax(220px, 290px);
     grid-template-rows: 64px minmax(0, 1fr) auto;
     gap: 14px;
     padding: 18px 22px;
@@ -151,12 +151,12 @@
   .hud.chatting .log { max-height: 100%; margin: 0 2%;
                        background: linear-gradient(180deg, rgba(5, 3, 2, 0.35), rgba(5, 3, 2, 0.82) 12%);
                        mask-image: linear-gradient(transparent, #000 40px); }
-  .msg { font-size: 17px; line-height: 1.35; unicode-bidi: plaintext; }
+  .msg { font-size: 17px; line-height: 1.35; unicode-bidi: plaintext; letter-spacing: normal; }
   .msg.me { color: var(--muted); white-space: pre-wrap; }
   .msg.me::before { content: "› "; color: var(--amber-dim); }
   .msg.ai { color: var(--amber-hot); text-shadow: 0 0 10px rgba(255, 173, 59, 0.35); white-space: pre-wrap; }
   .msg.warn { color: var(--warn); text-shadow: none; }
-  .msg .katex { color: var(--text); text-shadow: none; font-size: 1.08em; }
+  .msg .katex { color: var(--text); text-shadow: none; font-size: 1.08em; unicode-bidi: isolate; direction: ltr; }
   .msg .katex-display { margin: 8px 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0;
                         unicode-bidi: isolate; direction: ltr; }
   .msg.folder { font-family: var(--mono); font-size: 12px; color: var(--amber-dim); }
@@ -257,7 +257,8 @@
   .msg.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
   .msg.md a { color: var(--amber); }
   .msg.md code { font-family: var(--mono); font-size: 0.92em; background: rgba(255, 173, 59, 0.1); padding: 0 4px;
-                 color: var(--text); text-shadow: none; }
+                 color: var(--text); text-shadow: none; unicode-bidi: isolate; direction: ltr; }
+  .msg.md .badlink { font-family: var(--mono); font-size: 0.92em; color: var(--amber-dim); cursor: help; }
   .msg.md .code { position: relative; margin: 0 0 8px; direction: ltr; unicode-bidi: isolate; }
   .msg.md pre { margin: 0; padding: 10px 12px; overflow-x: auto; background: rgba(5, 3, 2, 0.85);
                 border: 1px solid rgba(255, 173, 59, 0.22); text-shadow: none; white-space: pre; }
@@ -275,7 +276,7 @@
   /* Work mode: a plain chat for the day's work. Chats on the left with search, the answer full width. */
   .sidebar { display: none; }
   /* The question box sits on top, across the whole row; everything else is under it. */
-  .command textarea { order: -2; flex: 1 1 100%; min-height: 54px; max-height: 40vh; resize: none; background: rgba(20, 10, 2, 0.8);
+  .command textarea { order: -2; flex: 1 1 100%; min-width: 0; min-height: 54px; max-height: 40vh; resize: none; background: rgba(20, 10, 2, 0.8);
     border: 1px solid var(--line); color: var(--amber-hot); font-family: var(--ui); font-size: 20px; line-height: 1.35;
     padding: 13px 18px; outline: none; letter-spacing: 0.03em; unicode-bidi: plaintext; overflow-y: auto; }
   .command textarea:focus { border-color: var(--amber); box-shadow: 0 0 18px rgba(255, 173, 59, 0.25) inset; }
@@ -1050,12 +1051,26 @@
     frag.append(inlineMarks(text.slice(last)));
     return frag;
   }
+  // Latin words inside Hebrew text go in their own isolated run, so the hyphens, commas and full stops around
+  // them keep the Hebrew direction instead of jumping to the wrong side.
+  const LATIN_RUN = /[A-Za-z0-9]+(?:[._\-\/'+#@:][A-Za-z0-9]+)*(?: +[A-Za-z0-9]+(?:[._\-\/'+#@:][A-Za-z0-9]+)*)*/g;
+  function bidiText(text) {
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of text.matchAll(LATIN_RUN)) {
+      if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(el("bdi", "", m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  }
   function inlineMarks(text) {
     const frag = document.createDocumentFragment();
     const re = /`([^`\n]+)`|\*\*(.+?)\*\*|(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
     let last = 0;
     for (const m of text.matchAll(re)) {
-      frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(bidiText(text.slice(last, m.index)));
       if (m[1] !== undefined) frag.append(el("code", "", m[1]));
       else if (m[2] !== undefined) { const b = el("strong", ""); b.append(inlineMarks(m[2])); frag.append(b); }
       else if (m[3] !== undefined) { const i = el("em", ""); i.append(inlineMarks(m[3])); frag.append(i); }
@@ -1063,10 +1078,14 @@
         const a = el("a", "", m[4]);
         a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer";
         frag.append(a);
-      } else frag.append(document.createTextNode(m[0]));
+      } else {  // a file path or other link the browser may not open: the name only, with the path on hover
+        const chip = el("span", "badlink", m[4]);
+        chip.title = m[5].replace(/^file:\/\/\/?/i, "");
+        frag.append(chip);
+      }
       last = m.index + m[0].length;
     }
-    frag.append(document.createTextNode(text.slice(last)));
+    frag.append(bidiText(text.slice(last)));
     return frag;
   }
   async function copyText(text, button) {
@@ -1089,6 +1108,8 @@
   const isTableRule = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
   const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
   function renderMarkdown(text) {
+    // Each block takes its own direction from its text (Hebrew right to left, English left to right).
+    const blk = (tag) => { const n = el(tag, ""); n.dir = "auto"; return n; };
     const out = document.createDocumentFragment();
     const lines = text.replace(/\r\n/g, "\n").split("\n");
     let i = 0;
@@ -1107,20 +1128,20 @@
         const body = [line];
         i++;
         while (i < lines.length) { body.push(lines[i]); if (/^\s*\$\$\s*$/.test(lines[i++])) break; }
-        out.append(el("p", "", body.join("\n")));
+        const p = blk("p"); p.textContent = body.join("\n"); out.append(p);
         continue;
       }
       const heading = line.match(/^(#{1,4})\s+(.*)$/);
-      if (heading) { const h = el("h" + heading[1].length, ""); h.append(inline(heading[2])); out.append(h); i++; continue; }
+      if (heading) { const h = blk("h" + heading[1].length); h.append(inline(heading[2])); out.append(h); i++; continue; }
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.append(el("hr", "")); i++; continue; }
       if (isTableRow(line) && i + 1 < lines.length && isTableRule(lines[i + 1])) {
-        const table = el("table", ""), head = el("tr", "");
-        for (const c of cells(line)) { const th = el("th", ""); th.append(inline(c)); head.append(th); }
+        const table = blk("table"), head = el("tr", "");
+        for (const c of cells(line)) { const th = blk("th"); th.append(inline(c)); head.append(th); }
         table.append(head);
         i += 2;
         while (i < lines.length && isTableRow(lines[i])) {
           const tr = el("tr", "");
-          for (const c of cells(lines[i++])) { const td = el("td", ""); td.append(inline(c)); tr.append(td); }
+          for (const c of cells(lines[i++])) { const td = blk("td"); td.append(inline(c)); tr.append(td); }
           table.append(tr);
         }
         out.append(table);
@@ -1129,7 +1150,7 @@
       if (/^\s*>/.test(line)) {
         const body = [];
         while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
-        const q = el("blockquote", "");
+        const q = blk("blockquote");
         q.append(renderMarkdown(body.join("\n")));
         out.append(q);
         continue;
@@ -1137,11 +1158,11 @@
       const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
       if (item) {
         const ordered = /\d/.test(item[2]);
-        const list = el(ordered ? "ol" : "ul", "");
+        const list = blk(ordered ? "ol" : "ul");
         while (i < lines.length) {
           const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
           if (m && /\d/.test(m[2]) === ordered && m[1].length <= item[1].length + 1) {
-            const li = el("li", "");
+            const li = blk("li");
             li.append(inline(m[3]));
             list.append(li);
             i++;
@@ -1160,7 +1181,7 @@
       while (i < lines.length && lines[i].trim() && !/^(\s*(```|~~~)|#{1,4}\s|\s*>|\s*([-*+]|\d+[.)])\s+\S|\s*\$\$\s*$)/.test(lines[i])
              && !(isTableRow(lines[i]) && i + 1 < lines.length && isTableRule(lines[i + 1]))) para.push(lines[i++]);
       if (!para.length) para.push(lines[i++]);
-      const p = el("p", "");
+      const p = blk("p");
       p.append(inline(para.join("\n")));
       out.append(p);
     }
@@ -1633,6 +1654,7 @@
             const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
             liveText.dataset.text = task.partial;
             liveText.replaceChildren(renderMarkdown(task.partial));
+            renderMath(liveText);
             if (atBottom) log.scrollTop = log.scrollHeight;
           }
         }
@@ -2013,7 +2035,7 @@
   // A long poll (the Brain answers when something happens, or after 25 s) keeps the microphone open while this
   // window is open, even hidden in the tray, where timers slow down but answers still arrive at once.
   const earsButton = document.getElementById("ears");
-  let earsOn = false, earsSeq = -1, earsHint = null, earsNode = null;
+  let earsOn = false, earsSeq = -1, earsHint = null, earsNode = null, earsFollowing = false;
   function showEars(state) {
     earsButton.hidden = false;
     earsButton.setAttribute("aria-pressed", String(earsOn));
@@ -2034,22 +2056,26 @@
   function earsEvent(e) {
     if (Date.now() / 1000 - e.at > 20) return;  // from before this window was listening
     if (e.type === "wake") {
+      earsFollowing = Boolean(e.follow);  // a silent follow-up window is not worth a warning
       stopSpeaking();
       window.jarvisChat(true);
       dropEarsHint();
       earsHint = say("ai folder", e.follow ? "🎤 Go on, I'm listening…" : "🎤 Yes? I'm listening…");
       window.jarvisState("listening");
+    } else if (e.type === "stopped") {
+      dropEarsHint();
+      earsHint = say("ai folder", "🎤 Got it, transcribing…");
+      window.jarvisState("thinking");
     } else if (e.type === "heard") {
       dropEarsHint();
       input.value = e.text;
       growInput();
       heardByVoice = true;
       document.getElementById("command").requestSubmit();
-    } else {
-      const wasFollow = earsHint && earsHint.textContent.startsWith("🎤 Go on");
+    } else if (e.type === "error" || e.type === "nothing") {  // any other event type is ignored, not an error
       dropEarsHint();
       if (e.type === "error") say("ai warn", "Hands-free: " + e.message);
-      else if (!wasFollow) say("ai warn", "I didn't catch that. Say \"Hey Jarvis\" and try again.");
+      else if (!earsFollowing) say("ai warn", "I didn't catch that. Say \"Hey Jarvis\" and try again.");
       if (!pending) window.jarvisState("idle");
     }
   }
