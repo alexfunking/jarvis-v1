@@ -164,6 +164,8 @@ class MainActivity : AppCompatActivity() {
         web.postDelayed(capture, 2000)
         askNotifications()
         offerUpdate()
+        val app = applicationContext
+        thread { try { Push.register(app) } catch (_: Exception) { } }  // so the computers can ping this phone
     }
 
     override fun onNewIntent(intent: Intent) {

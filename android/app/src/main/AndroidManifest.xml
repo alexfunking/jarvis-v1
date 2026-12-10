@@ -43,6 +43,15 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Receives the computer's "refresh" ping (Firebase Cloud Messaging); see Push.kt. -->
+        <service
+            android:name=".PushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <!-- The home-screen widget: which computer answers, the last reply, what waits for the user. -->
         <receiver
             android:name=".JarvisWidget"

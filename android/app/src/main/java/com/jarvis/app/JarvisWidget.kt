@@ -121,6 +121,8 @@ class JarvisWidget : AppWidgetProvider() {
             val state = base.copy(update = try { AppUpdater.refresh(context) } catch (_: Exception) { "" })
             saveState(context, state)
             render(context, state)
+            // The same request as a heads-up notification with its buttons (or the notification taken away).
+            try { Push.syncNotification(context, state) } catch (_: Exception) { }
         }
 
         /** Ask the computers later, through WorkManager. */
@@ -229,7 +231,7 @@ class JarvisWidget : AppWidgetProvider() {
             return v
         }
 
-        private class Choice(val label: String, val style: Int, val intent: PendingIntent)
+        internal class Choice(val label: String, val style: Int, val intent: PendingIntent)
 
         private const val PRIMARY = 0
         private const val NEUTRAL = 1
@@ -287,7 +289,7 @@ class JarvisWidget : AppWidgetProvider() {
         }
 
         /** What the user can answer: approve or decline a change, or pick an option, or leave it to Jarvis. */
-        private fun choicesFor(context: Context, request: Request): List<Choice> {
+        internal fun choicesFor(context: Context, request: Request): List<Choice> {
             if (request.kind == "question") {
                 val options = request.options.take(3).mapIndexed { i, option ->
                     val declines = option.trim().lowercase().startsWith("no")
