@@ -86,6 +86,9 @@ class Settings:
     # The vault, shared by both computers through its git remote, is synced by the Brain every few minutes
     # (vault_sync.py): commit, fetch, merge, push. JARVIS_VAULT_SYNC=0 turns it off.
     vault_sync: bool = True
+    # While a request is queued, running or waiting for an approval, the computer does not sleep (power.py); the
+    # screen still turns off. JARVIS_KEEP_AWAKE=0 turns it off.
+    keep_awake: bool = True
     # Speech to text on this computer (local_speech.py): faster-whisper on the CPU. JARVIS_STT=gemini keeps
     # Gemini; JARVIS_STT_MODEL picks the Whisper size (base: about 0.7 s a clip; small: about 2 s, a bit better).
     stt_local: bool = True
@@ -192,6 +195,7 @@ class Settings:
             tts=(get("JARVIS_TTS") or "1").lower() not in ("0", "off", "false", "no"),
             ears=(get("JARVIS_EARS") or "1").lower() not in ("0", "off", "false", "no"),
             vault_sync=(get("JARVIS_VAULT_SYNC") or "1").lower() not in ("0", "off", "false", "no"),
+            keep_awake=(get("JARVIS_KEEP_AWAKE") or "1").lower() not in ("0", "off", "false", "no"),
             stt_local=(get("JARVIS_STT") or "local").lower() != "gemini",
             stt_model=get("JARVIS_STT_MODEL") or "base",
             browser=(get("JARVIS_BROWSER") or "1").lower() not in ("0", "off", "false", "no"),

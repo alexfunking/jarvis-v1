@@ -69,7 +69,7 @@ The Jarvis assistant. Plan and phases: Obsidian vault `02_Projects/Jarvis/Jarvis
 
 ## Hard rules
 - Listen only on `JARVIS_HOST` (127.0.0.1) and `JARVIS_EXTRA_HOSTS` (the Tailscale address, for the laptop backup); never 0.0.0.0. Once local-first sync (`docs/sync.md`) is built, the HUD and `/api` go back to 127.0.0.1 only and sync gets its own Tailscale-only listener with its own token. Every `/api` and sync route needs its token, except `POST /api/pair/claim` (approved by the user on 1.12.2026: a six-digit one-time pairing code that lives five minutes, locked after ten wrong codes). Never add another unauthenticated data route.
-- Never change the computer's sleep settings or add anything that keeps it awake; logon tasks are fine.
+- Never change the computer's sleep or power settings; logon tasks are fine. The one thing that may keep it awake (the user's request, 10.12): while a request is queued or running, or an approval or question waits for the user, the Brain holds a Windows power request (`power.py`: system and execution required, not the display, so the screen turns off but the computer does not sleep) and releases it 90 s after the work ends. It belongs to the Brain process, so a crash or exit frees it; it changes no setting, and it cannot stop a sleep the user asks for (lid, power button) or a critically low battery. `JARVIS_KEEP_AWAKE=0` turns it off; the Systems panel shows whether it is holding.
 - Never commit `.env` or personal data. The token is never printed to logs or chat.
 - Applications are never submitted without explicit human approval.
 
