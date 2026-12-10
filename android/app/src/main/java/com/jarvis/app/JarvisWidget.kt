@@ -129,8 +129,12 @@ class JarvisWidget : AppWidgetProvider() {
             v.setTextViewText(R.id.reply, reply)
             v.setTextColor(R.id.reply, if (s.online || s.reply.isBlank()) colors.text else colors.muted)
 
-            if (s.waiting > 0) {
-                v.setTextViewText(R.id.badge, "${s.waiting} WAITING")
+            val badge = listOfNotNull(
+                if (s.waiting > 0) "${s.waiting} WAITING" else null,
+                if (s.update.isNotEmpty()) "UPDATE ${s.update}" else null,
+            ).joinToString(" · ")
+            if (badge.isNotEmpty()) {
+                v.setTextViewText(R.id.badge, badge)
                 v.setViewVisibility(R.id.badge, android.view.View.VISIBLE)
             } else {
                 v.setViewVisibility(R.id.badge, android.view.View.GONE)

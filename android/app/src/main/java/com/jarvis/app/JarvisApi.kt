@@ -17,11 +17,12 @@ data class WidgetState(
     val waiting: Int = 0,
     val items: List<String> = emptyList(),
     val checkedAt: Long = 0,
+    val update: String = "",  // the version name of a newer app build a computer offers, or ""
 ) {
     fun toJson(): String = JSONObject()
         .put("signedIn", signedIn).put("online", online).put("computer", computer).put("reply", reply)
         .put("replyAt", replyAt).put("waiting", waiting).put("items", JSONArray(items)).put("checkedAt", checkedAt)
-        .toString()
+        .put("update", update).toString()
 
     companion object {
         fun fromJson(text: String): WidgetState? = try {
@@ -30,7 +31,7 @@ data class WidgetState(
             WidgetState(
                 o.optBoolean("signedIn"), o.optBoolean("online"), o.optString("computer"), o.optString("reply"),
                 o.optLong("replyAt"), o.optInt("waiting"), (0 until list.length()).map { list.getString(it) },
-                o.optLong("checkedAt"),
+                o.optLong("checkedAt"), o.optString("update"),
             )
         } catch (_: Exception) {
             null

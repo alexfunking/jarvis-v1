@@ -40,6 +40,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private var pendingMic: PermissionRequest? = null
     private var current: String? = null
+    private var offered = 0L  // the version code already offered in this run
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingMic
@@ -134,6 +137,56 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         web.postDelayed(capture, 2000)
+        askNotifications()
+        offerUpdate()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("update", false)) offered = 0  // the notification was tapped: offer it again
+    }
+
+    /** Once, so a new version can say so in a notification (Android 13 and later ask for it). */
+    private fun askNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33 || prefs.getBoolean("asked_notifications", false)) return
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /** A newer build on a computer? Say so once per version, and install it when the user agrees. */
+    private fun offerUpdate() {
+        thread {
+            val release = try { AppUpdater.check(this) } catch (_: Exception) { null }
+            runOnUiThread {
+                if (release == null || release.code == offered || isFinishing) return@runOnUiThread
+                offered = release.code
+                AlertDialog.Builder(this)
+                    .setTitle("Jarvis ${release.name} is ready")
+                    .setMessage("A newer version of the app is on your computer. Install it now? Android will ask you to confirm.")
+                    .setPositiveButton("Install") { _, _ -> installUpdate(release) }
+                    .setNegativeButton("Later", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun installUpdate(release: Release) {
+        val waiting = AlertDialog.Builder(this).setTitle("Updating Jarvis").setMessage("Downloading ${release.name}…")
+            .setCancelable(false).show()
+        thread {
+            val file = try { AppUpdater.download(this, release) } catch (_: Exception) { null }
+            runOnUiThread {
+                waiting.dismiss()
+                when {
+                    file == null -> AlertDialog.Builder(this).setTitle("Update failed")
+                        .setMessage("The download did not arrive complete, or does not match what the computer published. Nothing was installed.")
+                        .setPositiveButton("OK", null).show()
+                    !AppUpdater.install(this, file) -> offered = 0  // the settings screen opened; offer again when back
+                }
+            }
+        }
     }
 
     override fun onPause() {
