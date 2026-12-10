@@ -7,6 +7,30 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** One thing waiting for the user: a change to approve or a question with choices. */
+data class Request(
+    val id: String,
+    val kind: String,  // "change" or "question"
+    val tool: String,
+    val summary: String,
+    val detail: String,  // a short piece of what would change; "" for a question
+    val options: List<String>,
+) {
+    /** Enabling one of Jarvis's own tool servers needs its code read, which the widget cannot show. */
+    val needsReview: Boolean get() = tool.endsWith("propose_mcp")
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("kind", kind).put("tool", tool).put("summary", summary)
+        .put("detail", detail).put("options", JSONArray(options))
+
+    companion object {
+        fun fromJson(o: JSONObject): Request {
+            val list = o.optJSONArray("options") ?: JSONArray()
+            return Request(o.optString("id"), o.optString("kind", "change"), o.optString("tool"), o.optString("summary"),
+                o.optString("detail"), (0 until list.length()).map { list.getString(it) })
+        }
+    }
+}
+
 /** What the widget shows. `replyAt` is epoch seconds; 0 means no reply is known. */
 data class WidgetState(
     val signedIn: Boolean = false,
@@ -18,11 +42,14 @@ data class WidgetState(
     val items: List<String> = emptyList(),
     val checkedAt: Long = 0,
     val update: String = "",  // the version name of a newer app build a computer offers, or ""
+    val address: String = "",  // the computer the requests below belong to
+    val requests: List<Request> = emptyList(),  // oldest first
 ) {
     fun toJson(): String = JSONObject()
         .put("signedIn", signedIn).put("online", online).put("computer", computer).put("reply", reply)
         .put("replyAt", replyAt).put("waiting", waiting).put("items", JSONArray(items)).put("checkedAt", checkedAt)
-        .put("update", update).toString()
+        .put("update", update).put("address", address).put("requests", JSONArray(requests.map { it.toJson() }))
+        .toString()
 
     companion object {
         fun fromJson(text: String): WidgetState? = try {
@@ -31,7 +58,8 @@ data class WidgetState(
             WidgetState(
                 o.optBoolean("signedIn"), o.optBoolean("online"), o.optString("computer"), o.optString("reply"),
                 o.optLong("replyAt"), o.optInt("waiting"), (0 until list.length()).map { list.getString(it) },
-                o.optLong("checkedAt"), o.optString("update"),
+                o.optLong("checkedAt"), o.optString("update"), o.optString("address"),
+                (o.optJSONArray("requests") ?: JSONArray()).let { r -> (0 until r.length()).map { Request.fromJson(r.getJSONObject(it)) } },
             )
         } catch (_: Exception) {
             null
@@ -97,26 +125,60 @@ object JarvisApi {
                 TokenStore.forget(context, host)  // the computer no longer knows this token: pair again in the app
                 return WidgetState(signedIn = false, online = true, computer = name, checkedAt = now)
             }
-            val items = pendingItems(approvals.body)
+            val requests = parseRequests(approvals.body)
+            val items = requests.map { (if (it.kind == "question") "? " else "! ") + it.summary.take(70) }
             val (reply, at) = lastReply(address, token)
             return WidgetState(
                 signedIn = true, online = true, computer = name,
                 reply = reply ?: previous?.reply.orEmpty(), replyAt = if (reply != null) at else previous?.replyAt ?: 0,
-                waiting = items.size, items = items.take(3), checkedAt = now,
+                waiting = items.size, items = items.take(3), checkedAt = now, address = address, requests = requests,
             )
         }
         // No computer answers: say so, and keep what was last known so the widget is never blank.
-        return (previous ?: WidgetState()).copy(online = false, computer = "", waiting = 0, items = emptyList(), checkedAt = now)
+        return (previous ?: WidgetState()).copy(
+            online = false, computer = "", waiting = 0, items = emptyList(), requests = emptyList(), checkedAt = now,
+        )
     }
 
-    private fun pendingItems(body: String): List<String> = try {
+    /** The requests waiting for the user, oldest first, in the words the Brain wrote (never the full code). */
+    private fun parseRequests(body: String): List<Request> = try {
         val list = JSONArray(body)
-        (0 until list.length()).map { list.getJSONObject(it) }.map {
-            val summary = it.optString("summary").replace(Regex("\\s+"), " ").trim()
-            (if (it.optString("kind") == "question") "? " else "! ") + summary.take(70)
-        }
+        (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("state", "pending") == "pending" }.map {
+            val options = it.optJSONArray("options") ?: JSONArray()
+            Request(
+                it.optString("id"), it.optString("kind", "change"), it.optString("tool"),
+                it.optString("summary").replace(Regex("\\s+"), " ").trim().take(220),
+                if (it.optString("kind") == "question") "" else snippet(it.optString("detail")),
+                (0 until options.length()).map { i -> options.getString(i) },
+            )
+        }.filter { it.id.isNotEmpty() }
     } catch (_: Exception) {
         emptyList()
+    }
+
+    /** The first lines of what would change, flattened, so the user sees what they approve. */
+    private fun snippet(detail: String): String = detail.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+        .take(4).joinToString("  ").take(160)
+
+    /** Answer one request on the computer that holds it. True when the computer took the answer. */
+    fun decide(context: Context, address: String, id: String, approve: Boolean, answer: String): Boolean {
+        val host = Uri.parse(address).host ?: return false
+        val token = TokenStore.load(context, host) ?: return false
+        return try {
+            val connection = URL("$address/api/approvals/$id").openConnection() as HttpURLConnection
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.connectTimeout = 4000
+            connection.readTimeout = READ_MS
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(JSONObject().put("approve", approve).put("answer", answer).toString().toByteArray()) }
+            val ok = connection.responseCode in 200..299
+            connection.disconnect()
+            ok
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** The newest Jarvis answer of the most recently used chat, as plain text, and its time. */
