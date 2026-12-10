@@ -133,3 +133,24 @@ class AwakeWhileBusy:
                 self.check()
             except Exception as exc:  # noqa: BLE001 - the thread must outlive one bad look
                 print(f"keep-awake check failed: {type(exc).__name__}", file=sys.stderr)
+
+
+def on_battery() -> bool:
+    """True while this computer runs on its battery. A desktop, or any error, counts as plugged in."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                        ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                        ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
+        status = Status()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):  # type: ignore[attr-defined, unused-ignore]
+            return False
+        return bool(status.ACLineStatus == 0)
+    except (OSError, AttributeError):
+        return False

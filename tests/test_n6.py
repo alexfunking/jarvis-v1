@@ -217,3 +217,89 @@ def test_extra_hosts_add_listeners_beside_the_hud(tmp_path: Path) -> None:
                              environ={})
     assert settings.host == "127.0.0.1" and settings.extra_hosts == ("100.1.2.3",)
     assert Settings.load(_env(tmp_path, ""), environ={}).extra_hosts == ()
+
+
+def test_full_copy_can_prefer_the_desktop(tmp_path: Path) -> None:
+    laptop = Settings.load(_env(tmp_path, "JARVIS_ORIGIN=laptop\nJARVIS_PRIMARY_URL=http://100.1.2.3:8700/\n"),
+                           environ={})
+    assert laptop.role == "desktop" and laptop.primary_url == "http://100.1.2.3:8700"
+    assert laptop.local_model == "gemma4:latest" and not laptop.local_on_battery
+    with pytest.raises(ConfigError):
+        Settings.load(_env(tmp_path, "JARVIS_PRIMARY_URL=100.1.2.3:8700\n"), environ={})
+    on = Settings.load(_env(tmp_path, "JARVIS_LOCAL_ON_BATTERY=1\n"), environ={})
+    assert on.local_on_battery
+
+
+def test_local_model_waits_while_on_battery() -> None:
+    from jarvis.brain.local import OllamaChat
+    tags = {"models": [{"name": "gemma4:latest"}]}
+    chat = OllamaChat(get=lambda url, timeout: tags, allowed=lambda: False)
+    assert not chat.available()
+    assert OllamaChat(get=lambda url, timeout: tags, allowed=lambda: True).available()
+
+
+def test_a_strong_local_model_also_takes_general_questions(tmp_path: Path) -> None:
+    light, strong = tasks.router_prompt(True), tasks.router_prompt(True, strong=True)
+    assert "explaining a concept" in strong and "explaining a concept" not in light
+    assert "local:" not in tasks.router_prompt(False, strong=True)
+    agent = tasks.ClaudeCode(workdir=Path("v"), exe="c", local_strong=True)
+    assert agent.local_strong
+    assert Settings.load(_env(tmp_path, ""), environ={}).local_tier == "light"
+    assert Settings.load(_env(tmp_path, "JARVIS_LOCAL_TIER=Strong\n"), environ={}).local_tier == "strong"
+    with pytest.raises(ConfigError):
+        Settings.load(_env(tmp_path, "JARVIS_LOCAL_TIER=huge\n"), environ={})
+
+
+# The request the router sent to the local model on 10.12.2026 (198 s for an invented job-interview plan).
+SENT_LOCAL_BY_MISTAKE = ("אני רוצה עכשיו לעשות את הראיון המקורי שכשהמחשב הנייח דלוק הגארביס ירוץ דרכו ואוכל "
+                         "לראות את התשובות פשוט פה ויש לו מודל מקומי חזק שרץ כמו שרצינו יאללה תתחיל ליישם")
+
+
+@pytest.mark.parametrize("prompt", [
+    SENT_LOCAL_BY_MISTAKE, "לא הבנת אנחנו מדברים על העבודה של גארביס", "implement the sync button",
+    "what's on my calendar tomorrow?", "תזכור שאני אוהב קפה", "search the news about Qwen", "fix this function",
+])
+def test_work_and_the_users_things_never_go_to_the_local_model(prompt: str) -> None:
+    assert not tasks.local_fits(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "rephrase this", "תתרגם לאנגלית: נתראה מחר בבוקר", "תסביר מה ההבדל בין TCP ל-UDP",
+    "draft a short thank-you note to my professor", "מה זה גרדיאנט?",
+])
+def test_text_and_general_questions_may_go_to_the_local_model(prompt: str) -> None:
+    assert tasks.local_fits(prompt)
+
+
+@dataclass
+class RouteRecorder(FakeAgent):
+    offered: list[bool] = field(default_factory=list)
+
+    def route(self, prompt: str, local: bool = False) -> str:
+        self.offered.append(local)
+        return super().route(prompt, local)
+
+
+def test_the_router_is_not_offered_the_local_model_for_work() -> None:
+    agent, local = RouteRecorder(routed="local"), FakeLocal()
+    queue = tasks.TaskQueue(agent, ConversationStore(), local=local)
+    task = run(queue, SENT_LOCAL_BY_MISTAKE)
+    assert agent.offered == [False] and task.model == tasks.DEFAULT_MODEL and local.chats == []
+    assert run(queue, "please rephrase this paragraph for me").model == "local" and agent.offered[-1]
+    assert run(queue, "/local fix this sentence").model == "local"  # chosen by hand: obeyed
+
+
+def test_ollama_answers_with_the_first_model_it_has() -> None:
+    sent: list[dict[str, object]] = []
+    tags = {"models": [{"name": "gemma4:latest"}, {"name": "qwen2.5:14b"}]}
+
+    def post(url: str, body: dict[str, object], timeout: float) -> object:
+        sent.append(body)
+        return {"message": {"content": "ok"}}
+
+    chat = OllamaChat("qwen4:35b, gemma4 ,qwen2.5:14b", get=lambda url, timeout: tags, post=post)
+    assert chat.choices == ("qwen4:35b", "gemma4:latest", "qwen2.5:14b")
+    assert chat.pick() == "gemma4:latest" and chat.available()
+    assert chat.chat("hi", []).ok and sent[0]["model"] == "gemma4:latest"
+    assert not OllamaChat("qwen4:35b", get=lambda url, timeout: tags).available()
+    assert OllamaChat("", get=lambda url, timeout: tags).choices == ("gemma4:latest",)

@@ -2311,9 +2311,10 @@
 
   // Desktop or backup. Chats live on the Brain that answered them, so a switch reloads the chat list.
   const onBackup = () => role === "backup" && base === "";
+  const preferDesktop = () => Boolean(primary);  // the backup, or a full copy told to hand work to the desktop
   function setNode() {
     const node = document.getElementById("node");
-    node.textContent = role === "backup" ? (base ? "DESKTOP" : "BACKUP · LAPTOP") : "";
+    node.textContent = !preferDesktop() ? "" : base ? "DESKTOP" : role === "backup" ? "BACKUP · LAPTOP" : "LOCAL · LAPTOP";
     node.classList.toggle("backup", onBackup());
     node.title = onBackup() ? "The desktop is off: Claude only, no inbox, memory read-only" : "Which Brain answers";
   }
@@ -2346,15 +2347,17 @@
       }
       catch (err) { if (err.message === "unauthorized") return; role = "desktop"; }
     }
-    if (role !== "backup" || !primary) { setNode(); return; }
+    if (!preferDesktop()) { setNode(); return; }
     if (pending) return;  // never switch under a running request
     const before = base;
     base = await desktopAnswers() ? primary : "";
     setNode();
-    if (base && !synced) await moveBackupChats();  // with sync on, sync carries the chats
+    if (base && !synced && role === "backup") await moveBackupChats();  // with sync on, sync carries the chats
     if (before !== base && greeted) {
       say("ai", base ? "The desktop is back; Jarvis answers from it again."
-                     : "The desktop is off, so the backup on this laptop answers: Claude only, no inbox, and memory is saved when the desktop is back.");
+                     : role === "backup"
+                       ? "The desktop is off, so the backup on this laptop answers: Claude only, no inbox, and memory is saved when the desktop is back."
+                       : "The desktop isn't answering, so this laptop answers from its own copy; chats sync when the desktop is back.");
       rememberChat("");
       log.replaceChildren();
       window.jarvisChat(false);
@@ -2418,7 +2421,7 @@
   if (!getToken()) gate.classList.add("open");
   else start();
   setInterval(() => { if (getToken()) refresh(); }, 60000);
-  setInterval(() => { if (getToken() && role === "backup") chooseNode(); }, 30000);
+  setInterval(() => { if (getToken() && preferDesktop()) chooseNode(); }, 30000);
 })();
 </script>
 </body>

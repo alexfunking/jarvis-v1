@@ -1015,6 +1015,7 @@ def _task_queue(settings: Settings, approval_secret: str = "",
         mcp_tools=(gemini_mcp.TOOL,) if use_gemini else (),
         mcp_instructions=gemini_mod.TOOL_INSTRUCTIONS if use_gemini else "",
         gemini_route=use_gemini,
+        local_strong=settings.local_tier == "strong",
         connectors=settings.connectors,
         browser=settings.browser and changes and not settings.backup,
         live=tuple(artifact_store.live_pages(PAGES_DIR)) if vault is not None and not settings.backup else (),
@@ -1027,7 +1028,10 @@ def _task_queue(settings: Settings, approval_secret: str = "",
         artifacts_dir=artifacts_dir,
         autopilot=pilot.is_on if pilot is not None and changes else None,
     )
-    local = OllamaChat(settings.local_model, memory) if settings.local_model else None
+    local = OllamaChat(
+        settings.local_model, memory,
+        allowed=(lambda: True) if settings.local_on_battery else (lambda: not power_mod.on_battery()),
+    ) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats,
                                                      origin=settings.origin),  # each computer reviews its own chats

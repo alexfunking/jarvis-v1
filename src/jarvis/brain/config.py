@@ -39,12 +39,16 @@ class Settings:
     claude_oauth_token: str = ""  # from `claude setup-token`; empty means the CLI's own login
     vault_dir: Path | None = None  # the Obsidian vault Jarvis reads; the folder that holds CLAUDE_INDEX.md
     role: str = "desktop"  # "desktop" (the main Brain) or "backup" (the laptop, used while the desktop is off)
-    primary_url: str = ""  # on the backup: the desktop Brain the page tries first
+    # The desktop Brain the page tries first. Set on the backup, and on a laptop with its own full copy that should
+    # hand work to the desktop (its local model, job-finder, chats) while the desktop answers.
+    primary_url: str = ""
     cors_origins: tuple[str, ...] = ()  # on the desktop: pages allowed to call it from another origin
     # More addresses to listen on, like the desktop's Tailscale IP so the laptop reaches it while the HUD
     # itself stays on JARVIS_HOST (127.0.0.1). Until local-first sync is built (docs/sync.md).
     extra_hosts: tuple[str, ...] = ()
-    local_model: str = ""  # the Ollama model for light requests; empty turns the local model off
+    local_model: str = ""  # the Ollama model(s) for requests with no tools, best first; empty turns it off
+    local_tier: str = "light"  # JARVIS_LOCAL_TIER: "strong" (the desktop's GPU) also gives it general questions
+    local_on_battery: bool = False  # JARVIS_LOCAL_ON_BATTERY: run the local model on battery too (it drains it fast)
     data_dir: Path = Path("data")  # chats and the run log
     # The daily brief. Mail: an IMAP account with an app password, read only. Calendars: secret iCal addresses.
     brief_email_account: str = ""
@@ -133,11 +137,14 @@ class Settings:
         if role not in ("desktop", "backup"):
             raise ConfigError(f"JARVIS_ROLE must be desktop or backup, got {role!r}")
         primary_url = get("JARVIS_PRIMARY_URL").rstrip("/")
-        if role == "backup" and not primary_url.startswith("http://"):
+        if (role == "backup" or primary_url) and not primary_url.startswith("http://"):
             raise ConfigError("JARVIS_PRIMARY_URL must be the desktop Brain, like http://100.x.y.z:8700")
         # The backup page on the laptop (http://127.0.0.1:<port>) calls the desktop from its own origin.
         origins = get("JARVIS_CORS_ORIGINS") or f"http://127.0.0.1:{port_text},http://localhost:{port_text}"
         local_model = get("JARVIS_LOCAL_MODEL") or "gemma4:latest"
+        local_tier = (get("JARVIS_LOCAL_TIER") or "light").lower()
+        if local_tier not in ("light", "strong"):
+            raise ConfigError(f"JARVIS_LOCAL_TIER must be light or strong, got {local_tier!r}")
         jobfinder_path = jobfinder_dir if jobfinder_dir.is_absolute() else (base / jobfinder_dir).resolve()
         jobfinder_env = read_env_file(jobfinder_path / ".env")
         origin = get("JARVIS_ORIGIN") or ("laptop" if role == "backup" else "desktop")
@@ -174,12 +181,14 @@ class Settings:
             claude_oauth_token=get("CLAUDE_CODE_OAUTH_TOKEN"),
             vault_dir=vault_dir,
             role=role,
-            primary_url=primary_url if role == "backup" else "",
+            primary_url=primary_url,
             extra_hosts=tuple(h.strip() for h in get("JARVIS_EXTRA_HOSTS").split(",")
                               if h.strip() and h.strip() != host),
             cors_origins=tuple(o.strip().rstrip("/") for o in origins.split(",") if o.strip()) if role == "desktop"
             else (),
+            local_on_battery=(get("JARVIS_LOCAL_ON_BATTERY") or "0").lower() in ("1", "on", "true", "yes"),
             local_model="" if role == "backup" or local_model.lower() == "off" else local_model,
+            local_tier=local_tier,
             data_dir=(base / Path(get("JARVIS_DATA_DIR") or "data")).resolve(),
             brief_email_account=get("BRIEF_EMAIL_ACCOUNT"),
             brief_email_password=get("BRIEF_EMAIL_APP_PASSWORD").replace(" ", ""),
