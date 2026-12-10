@@ -57,9 +57,12 @@ class OllamaChat:
     url: str = OLLAMA_URL
     post: PostJson = field(default=post_json)
     get: GetJson = field(default=get_json)
+    allowed: Callable[[], bool] = field(default=lambda: True)  # false while the computer should not run it
 
     def available(self) -> bool:
-        """Ollama answers and has the model."""
+        """Ollama answers and has the model, and this computer may run it now (not on battery)."""
+        if not self.allowed():
+            return False
         try:
             data = self.get(f"{self.url}/api/tags", PROBE_TIMEOUT_SECONDS)
         except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):

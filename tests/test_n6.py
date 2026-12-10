@@ -217,3 +217,22 @@ def test_extra_hosts_add_listeners_beside_the_hud(tmp_path: Path) -> None:
                              environ={})
     assert settings.host == "127.0.0.1" and settings.extra_hosts == ("100.1.2.3",)
     assert Settings.load(_env(tmp_path, ""), environ={}).extra_hosts == ()
+
+
+def test_full_copy_can_prefer_the_desktop(tmp_path: Path) -> None:
+    laptop = Settings.load(_env(tmp_path, "JARVIS_ORIGIN=laptop\nJARVIS_PRIMARY_URL=http://100.1.2.3:8700/\n"),
+                           environ={})
+    assert laptop.role == "desktop" and laptop.primary_url == "http://100.1.2.3:8700"
+    assert laptop.local_model == "gemma4:latest" and not laptop.local_on_battery
+    with pytest.raises(ConfigError):
+        Settings.load(_env(tmp_path, "JARVIS_PRIMARY_URL=100.1.2.3:8700\n"), environ={})
+    on = Settings.load(_env(tmp_path, "JARVIS_LOCAL_ON_BATTERY=1\n"), environ={})
+    assert on.local_on_battery
+
+
+def test_local_model_waits_while_on_battery() -> None:
+    from jarvis.brain.local import OllamaChat
+    tags = {"models": [{"name": "gemma4:latest"}]}
+    chat = OllamaChat(get=lambda url, timeout: tags, allowed=lambda: False)
+    assert not chat.available()
+    assert OllamaChat(get=lambda url, timeout: tags, allowed=lambda: True).available()

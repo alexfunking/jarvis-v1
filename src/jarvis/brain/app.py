@@ -996,7 +996,10 @@ def _task_queue(settings: Settings, approval_secret: str = "",
         artifacts_dir=artifacts_dir,
         autopilot=pilot.is_on if pilot is not None and changes else None,
     )
-    local = OllamaChat(settings.local_model, memory) if settings.local_model else None
+    local = OllamaChat(
+        settings.local_model, memory,
+        allowed=(lambda: True) if settings.local_on_battery else (lambda: not power_mod.on_battery()),
+    ) if settings.local_model else None
     chats.mkdir(parents=True, exist_ok=True)
     queue = tasks.TaskQueue(agent, ConversationStore(data / "conversations.json", transcripts=chats,
                                                      origin=settings.origin),  # each computer reviews its own chats
