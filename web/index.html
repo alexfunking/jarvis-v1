@@ -1051,12 +1051,26 @@
     frag.append(inlineMarks(text.slice(last)));
     return frag;
   }
+  // Latin words inside Hebrew text go in their own isolated run, so the hyphens, commas and full stops around
+  // them keep the Hebrew direction instead of jumping to the wrong side.
+  const LATIN_RUN = /[A-Za-z0-9]+(?:[._\-\/'+#@:][A-Za-z0-9]+)*(?: +[A-Za-z0-9]+(?:[._\-\/'+#@:][A-Za-z0-9]+)*)*/g;
+  function bidiText(text) {
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of text.matchAll(LATIN_RUN)) {
+      if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(el("bdi", "", m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  }
   function inlineMarks(text) {
     const frag = document.createDocumentFragment();
     const re = /`([^`\n]+)`|\*\*(.+?)\*\*|(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
     let last = 0;
     for (const m of text.matchAll(re)) {
-      frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(bidiText(text.slice(last, m.index)));
       if (m[1] !== undefined) frag.append(el("code", "", m[1]));
       else if (m[2] !== undefined) { const b = el("strong", ""); b.append(inlineMarks(m[2])); frag.append(b); }
       else if (m[3] !== undefined) { const i = el("em", ""); i.append(inlineMarks(m[3])); frag.append(i); }
@@ -1071,7 +1085,7 @@
       }
       last = m.index + m[0].length;
     }
-    frag.append(document.createTextNode(text.slice(last)));
+    frag.append(bidiText(text.slice(last)));
     return frag;
   }
   async function copyText(text, button) {
