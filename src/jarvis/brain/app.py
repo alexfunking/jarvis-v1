@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from jarvis.brain import app_update as app_update_mod
+from jarvis.brain import vault_sync as vault_sync_mod
 from jarvis.brain import autopilot as autopilot_mod
 from jarvis.brain.secret_intake import SecretInbox
 from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
@@ -195,6 +196,7 @@ def gemini_checks(buckets: Sequence[QuotaBucket]) -> list[status.Check]:
 def live_status(
     settings: Settings, queue: tasks.TaskQueue | None = None, daily: brief.DailyBrief | None = None,
     sync_client: sync.SyncClient | None = None,
+    vault_syncer: vault_sync_mod.VaultSync | None = None,
     usage: Callable[[], dict[str, object] | None] | None = None,
     gemini_quota: Callable[[], list[QuotaBucket]] | None = None,
 ) -> StatusSource:
@@ -220,6 +222,7 @@ def live_status(
                 *([review_check(queue.last_review)] if queue is not None else []),
                 *([brief_check(daily, settings.brief_time)] if daily is not None else []),
                 *sync_checks(),
+                *([vault_sync_mod.vault_sync_check(vault_syncer.last)] if vault_syncer is not None else []),
             ],
             last_run=status.last_daily_run(log),
             open_jobs=_open_jobs(settings.jobfinder_dir),
@@ -404,6 +407,7 @@ def create_app(
     update_peer: Callable[[], dict[str, object] | None] | None = None,
     update_peer_state: Callable[[], dict[str, object] | None] | None = None,
     app_dir: Path | None = None,
+    vault_syncer: vault_sync_mod.VaultSync | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -569,6 +573,19 @@ def create_app(
             raise HTTPException(status_code=404, detail="no app build is published on this computer")
         return FileResponse(path, media_type="application/vnd.android.package-archive", filename="jarvis.apk",
                             headers={"Cache-Control": "no-store"})
+
+    # The vault shared by both computers (vault_sync.py): the last round, and one right now.
+    @app.get("/api/vault/sync", dependencies=[Depends(require_token)])
+    def vault_sync_state() -> dict[str, object]:
+        if vault_syncer is None:
+            return {"available": False}
+        return {"available": True, "last": vault_syncer.last.to_json() if vault_syncer.last is not None else None}
+
+    @app.post("/api/vault/sync", dependencies=[Depends(require_token)])
+    def vault_sync_now() -> dict[str, object]:
+        if vault_syncer is None:
+            raise HTTPException(status_code=404, detail="vault sync is off on this computer")
+        return {"available": True, "last": vault_syncer.sync().to_json()}
 
     @app.post("/api/peer/update", dependencies=[Depends(require_token)])
     def ask_peer_update() -> dict[str, object]:
@@ -1154,6 +1171,12 @@ def main() -> int:
     to_telegram = (lambda text: None) if settings.beta else _alert_sender(settings)  # a beta tells nobody
     alerts = watchdog.Alerts(to_telegram, settings.data_dir / "watchdog.json")
     queue.notify = alerts.event
+    # The vault, shared with the other computer through its git remote: synced on a timer (vault_sync.py).
+    vault_syncer = None
+    if (settings.vault_sync and settings.vault_dir is not None and (settings.vault_dir / ".git").exists()
+            and not settings.backup and not settings.beta):
+        vault_syncer = vault_sync_mod.VaultSync(settings.vault_dir, settings.origin, notify=alerts.event)
+        threading.Thread(target=vault_syncer.forever, daemon=True).start()
 
     def background_done(task: tasks.Task) -> None:
         """A /bg request finished: its answer to Telegram, in pieces under the limit."""
@@ -1214,7 +1237,7 @@ def main() -> int:
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily, sync_client,
+        live_status(settings, queue, daily, sync_client, vault_syncer,
                     usage=UsageMemory(settings.data_dir / "claude-usage.json", lambda: agent.rate_limit),
                     gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if gemini_hear is not None else None)),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
@@ -1227,6 +1250,7 @@ def main() -> int:
         update_peer=(lambda: sync_client.request_update()) if sync_client is not None else None,
         update_peer_state=(lambda: sync_client.peer_update_state()) if sync_client is not None else None,
         app_dir=settings.data_dir / "app",
+        vault_syncer=vault_syncer,
         daily=daily,
         approval_store=approval_store,
         approval_secret=approval_secret,
