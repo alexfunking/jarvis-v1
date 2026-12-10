@@ -18,7 +18,7 @@
             android:id="@+id/mark"
             android:layout_width="84dp"
             android:layout_height="84dp"
-            android:contentDescription="@string/app_name"
+            android:contentDescription="@string/widget_talk_hint"
             android:src="@drawable/jarvis_mark" />
 
         <LinearLayout
@@ -115,7 +115,7 @@
         android:ellipsize="end"
         android:fontFamily="sans-serif-condensed"
         android:lineSpacingExtra="2dp"
-        android:maxLines="6"
+        android:maxLines="4"
         android:text=""
         android:textColor="@color/jv_text"
         android:textSize="16sp" />
@@ -127,45 +127,104 @@
         android:layout_weight="1"
         android:text="" />
 
-    <TextView
-        android:id="@+id/waiting_label"
+    <LinearLayout
+        android:id="@+id/waiting_box"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:letterSpacing="0.08"
-        android:maxLines="1"
-        android:text="@string/widget_waiting_label"
-        android:textColor="@color/jv_muted"
-        android:textSize="11sp" />
+        android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/waiting1"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:ellipsize="end"
-        android:fontFamily="sans-serif-condensed"
-        android:maxLines="1"
-        android:textColor="@color/jv_warn"
-        android:textSize="14sp" />
+        <TextView
+            android:id="@+id/waiting_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.08"
+            android:maxLines="1"
+            android:text="@string/widget_waiting_label"
+            android:textColor="@color/jv_muted"
+            android:textSize="11sp" />
 
-    <TextView
-        android:id="@+id/waiting2"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:fontFamily="sans-serif-condensed"
-        android:maxLines="1"
-        android:textColor="@color/jv_warn"
-        android:textSize="14sp" />
+        <TextView
+            android:id="@+id/waiting1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-condensed"
+            android:maxLines="1"
+            android:textColor="@color/jv_warn"
+            android:textSize="14sp" />
 
-    <TextView
-        android:id="@+id/waiting3"
+        <TextView
+            android:id="@+id/waiting2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-condensed"
+            android:maxLines="1"
+            android:textColor="@color/jv_warn"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/waiting3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-condensed"
+            android:maxLines="1"
+            android:textColor="@color/jv_warn"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- What the user does most: talk, type, or open the chats. -->
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:fontFamily="sans-serif-condensed"
-        android:maxLines="1"
-        android:textColor="@color/jv_warn"
-        android:textSize="14sp" />
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/act_talk"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/action_bg"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:letterSpacing="0.15"
+            android:text="@string/widget_talk"
+            android:textColor="@color/jv_amber_hot"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/act_type"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/action_bg"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:letterSpacing="0.15"
+            android:text="@string/widget_type"
+            android:textColor="@color/jv_amber"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/act_chats"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/action_bg"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:letterSpacing="0.15"
+            android:text="@string/widget_chats"
+            android:textColor="@color/jv_amber"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

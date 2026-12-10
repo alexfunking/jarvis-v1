@@ -13,7 +13,7 @@
         android:id="@+id/mark"
         android:layout_width="68dp"
         android:layout_height="68dp"
-        android:contentDescription="@string/app_name"
+        android:contentDescription="@string/widget_talk_hint"
         android:src="@drawable/jarvis_mark" />
 
     <LinearLayout

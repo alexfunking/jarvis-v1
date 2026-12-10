@@ -41,6 +41,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingMic: PermissionRequest? = null
     private var current: String? = null
     private var offered = 0L  // the version code already offered in this run
+    private var pageReady = false
+    private var pendingAction: String? = null  // TALK, TYPE or CHATS from the widget, run once the page is up
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -84,6 +86,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 saveToken()
+                pageReady = true
+                web.postDelayed({ runPending() }, 900)  // the page's own script sets up its buttons first
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -108,7 +112,28 @@ class MainActivity : AppCompatActivity() {
                 if (web.canGoBack()) web.goBack() else finish()
             }
         })
+        pendingAction = intent.getStringExtra(EXTRA_ACTION)
         connect()
+    }
+
+    /** What the widget asked for, done in the page: start the mic, a new chat with the keyboard, or the chats. */
+    private fun runPending() {
+        val action = pendingAction ?: return
+        if (!pageReady) return
+        pendingAction = null
+        val script = when (action) {
+            ACTION_TALK -> "document.getElementById('mic') && document.getElementById('mic').click()"
+            ACTION_TYPE -> "window.jarvisNewChat && window.jarvisNewChat()"
+            ACTION_CHATS -> "(function(){var h=document.getElementById('hud');" +
+                "if(h&&!h.classList.contains('work')){var m=document.getElementById('mode');if(m)m.click();}})()"
+            else -> return
+        }
+        web.evaluateJavascript(script, null)
+        if (action == ACTION_TYPE) {
+            web.requestFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .showSoftInput(web, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     /**
@@ -144,6 +169,10 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("update", false)) offered = 0  // the notification was tapped: offer it again
+        intent.getStringExtra(EXTRA_ACTION)?.let {
+            pendingAction = it
+            runPending()  // the page is already up when the app was open in the background
+        }
     }
 
     /** Once, so a new version can say so in a notification (Android 13 and later ask for it). */
@@ -193,7 +222,9 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         web.removeCallbacks(capture)
         saveToken()
-        JarvisWidget.refresh(this)  // what was just read or answered shows on the widget
+        // What was just read or answered shows on the widget: fetched now, while the app is still awake.
+        val context = applicationContext
+        thread { JarvisWidget.updateNow(context) }
     }
 
     /** Opens the first computer that answers; `skip` is the one that just failed. */
@@ -278,6 +309,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_ACTION = "action"
+        const val ACTION_TALK = "talk"
+        const val ACTION_TYPE = "type"
+        const val ACTION_CHATS = "chats"
         private const val LINE = "\n"
         val DEFAULT_ADDRESSES = listOf(
             "https://alex-computer.tail275e68.ts.net",  // the laptop

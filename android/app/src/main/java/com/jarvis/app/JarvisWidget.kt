@@ -28,7 +28,7 @@ class JarvisWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         render(context, cached(context), loading = cached(context) == null)
         schedule(context)
-        refresh(context)
+        fetchWhileAwake(context)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
@@ -46,8 +46,24 @@ class JarvisWidget : AppWidgetProvider() {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
             render(context, cached(context), loading = true)  // the tap answers at once; the numbers follow
-            refresh(context)
+            fetchWhileAwake(context)
         }
+    }
+
+    /**
+     * Fetch inside this broadcast, while Android keeps the app awake for it. A WorkManager job can run while
+     * Samsung's battery manager has the app frozen without network, which showed OFFLINE although the computers
+     * were up; `goAsync` gives the receiver about ten seconds, which the probe and the three calls fit in.
+     */
+    private fun fetchWhileAwake(context: Context) {
+        val pending = goAsync()
+        Thread {
+            try {
+                updateNow(context.applicationContext)
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 
     companion object {
@@ -61,7 +77,20 @@ class JarvisWidget : AppWidgetProvider() {
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
         }
 
-        /** Ask the computers now. */
+        /** Ask the computers, keep the answer, redraw. Runs on a background thread (network). */
+        fun updateNow(context: Context) {
+            val base = try {
+                JarvisApi.fetch(context, cached(context))
+            } catch (_: Exception) {
+                (cached(context) ?: WidgetState()).copy(online = false, checkedAt = System.currentTimeMillis() / 1000)
+            }
+            // A newer build on a computer: said on the widget and, once per version, in a notification.
+            val state = base.copy(update = try { AppUpdater.refresh(context) } catch (_: Exception) { "" })
+            saveState(context, state)
+            render(context, state)
+        }
+
+        /** Ask the computers later, through WorkManager. */
         fun refresh(context: Context) {
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<WidgetWorker>().build())
@@ -97,6 +126,15 @@ class JarvisWidget : AppWidgetProvider() {
             )
             v.setOnClickPendingIntent(android.R.id.background, open)
             v.setOnClickPendingIntent(R.id.refresh, again)
+            // The mark is the talk button; the large widget also has TALK, TYPE and CHATS, and the waiting list
+            // opens the chats, where approvals and questions are answered.
+            v.setOnClickPendingIntent(R.id.mark, action(context, MainActivity.ACTION_TALK))
+            if (large) {
+                v.setOnClickPendingIntent(R.id.act_talk, action(context, MainActivity.ACTION_TALK))
+                v.setOnClickPendingIntent(R.id.act_type, action(context, MainActivity.ACTION_TYPE))
+                v.setOnClickPendingIntent(R.id.act_chats, action(context, MainActivity.ACTION_CHATS))
+                v.setOnClickPendingIntent(R.id.waiting_box, action(context, MainActivity.ACTION_CHATS))
+            }
 
             val s = state ?: WidgetState()
             val status: String
@@ -122,7 +160,10 @@ class JarvisWidget : AppWidgetProvider() {
                     label = if (s.replyAt > 0) "LAST REPLY · ${stamp(s.replyAt)}" else "LAST REPLY"; reply = s.reply
                 }
                 s.checkedAt == 0L -> { label = "LAST REPLY"; reply = "" }
-                !s.online -> { label = "LAST REPLY"; reply = "Neither the laptop nor the desktop answers. Is the phone on Tailscale?" }
+                !s.online -> {
+                    label = "CAN'T REACH JARVIS"
+                    reply = "Neither computer answers the phone. Check Tailscale is on, and that Jarvis's battery use is Unrestricted."
+                }
                 else -> { label = "LAST REPLY"; reply = "No replies yet." }
             }
             v.setTextViewText(R.id.label, label)
@@ -151,6 +192,14 @@ class JarvisWidget : AppWidgetProvider() {
             }
             return v
         }
+
+        /** Opens the app and does one thing there; the data URI keeps the three intents distinct. */
+        private fun action(context: Context, name: String): PendingIntent = PendingIntent.getActivity(
+            context, name.hashCode(),
+            Intent(context, MainActivity::class.java).setData(android.net.Uri.parse("jarvis://widget/$name"))
+                .putExtra(MainActivity.EXTRA_ACTION, name).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         private fun clock(seconds: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(seconds * 1000))
 

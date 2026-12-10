@@ -6,4 +6,8 @@
     <string name="widget_refresh">Refresh Jarvis</string>
     <string name="widget_last_reply">LAST REPLY</string>
     <string name="widget_waiting_label">WAITING FOR YOU</string>
+    <string name="widget_talk">TALK</string>
+    <string name="widget_talk_hint">Talk to Jarvis</string>
+    <string name="widget_type">TYPE</string>
+    <string name="widget_chats">CHATS</string>
 </resources>
