@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from test_brain import TOKEN, EchoAgent
 
@@ -44,7 +45,9 @@ def test_with_connectors_reads_are_free_and_everything_else_asks(tmp_path: Path)
     assert "mcp__claude_ai_Gmail__search_threads" not in review  # the memory review never gets them
 
 
-def test_connectors_run_on_the_cli_sign_in_not_the_token(monkeypatch: object) -> None:
+def test_connectors_run_on_the_cli_sign_in_not_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The test must not depend on this shell: a flag left in the environment (the Brain's own, say) would show up.
+    monkeypatch.delenv(connectors.ENV_FLAG, raising=False)
     seen: dict[str, str] = {}
 
     line = b'{"type":"result","result":"ok","is_error":false,"total_cost_usd":0}\n'
