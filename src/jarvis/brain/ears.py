@@ -256,7 +256,8 @@ class Ears:
                     self.state = "muted"
                     continue
                 self.state = "waiting"
-                woke = scorer(frame) >= WAKE_THRESHOLD
+                score = scorer(frame)
+                woke = score >= WAKE_THRESHOLD
                 if woke or follow:
                     if follow:
                         with self._lock:
@@ -265,17 +266,20 @@ class Ears:
                     recording, endpoint = [], Endpointer(nothing=wait)
                     self.state = "listening"
                     self._emit("wake", follow=bool(follow and not woke))
+                    print(f"ears: wake (follow={bool(follow and not woke)}, score={score:.2f})", file=sys.stderr)
                 continue
             assert endpoint is not None
             recording.append(frame)
             verdict = endpoint.feed(rms_of(frame), FRAME_SECONDS)
             if verdict is None and len(recording) * FRAME_SECONDS < MAX_SECONDS:
                 continue
+            seen = (endpoint.floor, endpoint.peak, endpoint.spoke, endpoint.elapsed)
             clip, recording, endpoint = recording, None, None
             reset = getattr(scorer, "reset", None)
             if callable(reset):
                 reset()  # the sentence after the wake word must not wake it again
             if verdict == "cancel":
+                print(f"ears: cancel (floor={seen[0]}, peak={seen[1]:.4f}, spoke={seen[2]}, after {seen[3]:.1f}s)", file=sys.stderr)
                 self._emit("nothing")
                 continue
             if self.transcriber is None:
@@ -316,4 +320,5 @@ class Ears:
         if text:
             self._emit("heard", text=text)
         else:
+            print("ears: transcript was empty", file=sys.stderr)
             self._emit("nothing")
