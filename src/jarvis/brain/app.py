@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from jarvis.brain import app_update as app_update_mod
+from jarvis.brain import power as power_mod
 from jarvis.brain import vault_sync as vault_sync_mod
 from jarvis.brain import autopilot as autopilot_mod
 from jarvis.brain.secret_intake import SecretInbox
@@ -197,6 +198,7 @@ def live_status(
     settings: Settings, queue: tasks.TaskQueue | None = None, daily: brief.DailyBrief | None = None,
     sync_client: sync.SyncClient | None = None,
     vault_syncer: vault_sync_mod.VaultSync | None = None,
+    keeper: power_mod.AwakeWhileBusy | None = None,
     usage: Callable[[], dict[str, object] | None] | None = None,
     gemini_quota: Callable[[], list[QuotaBucket]] | None = None,
 ) -> StatusSource:
@@ -223,6 +225,7 @@ def live_status(
                 *([brief_check(daily, settings.brief_time)] if daily is not None else []),
                 *sync_checks(),
                 *([vault_sync_mod.vault_sync_check(vault_syncer.last)] if vault_syncer is not None else []),
+                *([status.Check("Stays awake while working", True, keeper.state())] if keeper is not None else []),
             ],
             last_run=status.last_daily_run(log),
             open_jobs=_open_jobs(settings.jobfinder_dir),
@@ -1160,6 +1163,13 @@ def main() -> int:
         secret_box = SecretInbox(settings.data_dir, {"jarvis-env": ROOT / ".env", "jobfinder-env": settings.jobfinder_dir / ".env"})
         queue.secrets = secret_box
     approval_store = approvals.ApprovalStore(autopilot=pilot) if approval_secret else None
+    # The computer stays awake (the screen may turn off) while a request runs or waits for the user (power.py).
+    keeper = None
+    if settings.keep_awake and not settings.backup and not settings.beta:
+        keeper = power_mod.AwakeWhileBusy(
+            busy=lambda: bool(queue.running()) or (approval_store is not None and bool(approval_store.pending())),
+            awake=power_mod.default_awake())
+        threading.Thread(target=keeper.forever, daemon=True).start()
 
     def listen() -> bool:
         """This computer reads Telegram: the desktop always, the laptop while the desktop is unreachable."""
@@ -1237,7 +1247,7 @@ def main() -> int:
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily, sync_client, vault_syncer,
+        live_status(settings, queue, daily, sync_client, vault_syncer, keeper,
                     usage=UsageMemory(settings.data_dir / "claude-usage.json", lambda: agent.rate_limit),
                     gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if gemini_hear is not None else None)),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
