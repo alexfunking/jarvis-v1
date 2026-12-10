@@ -1,0 +1,403 @@
+<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>לוח מעקב לימודים</title>
+<!-- A live page (artifacts.py): the Brain puts the vault file named in data-source into jarvis-data when it serves the
+     page, and every change goes back through the HUD (postMessage) to that file. The data is the same file as the
+     study-plan page: weeks, items, rhythm and materials stay as they were; `config` and `prefs` are this page's. -->
+<style>
+:root{
+  --bg:#f4f5f8;--surface:#fff;--ink:#1a2030;--muted:#586175;--line:#dde1ea;--accent:#2d4fd2;--soft:#eef1fb;
+  --ok:#23805a;--warn:#a8480a;--bad:#b3261e;--rail:#e3e6ee;--zone-break:rgba(110,120,150,.2);--zone-exam:rgba(45,79,210,.13);
+  --shadow:0 10px 30px rgba(20,30,60,.16);--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--ease:cubic-bezier(.16,1,.3,1);
+  color-scheme:light}
+:root[data-theme="dark"]{
+  --bg:#10131b;--surface:#191d28;--ink:#e9ecf4;--muted:#a1a9bc;--line:#2a3042;--accent:#93a8ff;--soft:#212738;
+  --ok:#4cc28c;--warn:#f0a94a;--bad:#ff7b85;--rail:#2a2f3e;--zone-break:rgba(160,170,200,.15);--zone-exam:rgba(147,168,255,.15);
+  --shadow:0 10px 30px rgba(0,0,0,.5);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10131b;--surface:#191d28;--ink:#e9ecf4;--muted:#a1a9bc;--line:#2a3042;--accent:#93a8ff;--soft:#212738;
+  --ok:#4cc28c;--warn:#f0a94a;--bad:#ff7b85;--rail:#2a2f3e;--zone-break:rgba(160,170,200,.15);--zone-exam:rgba(147,168,255,.15);
+  --shadow:0 10px 30px rgba(0,0,0,.5);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+input{font:inherit;color:inherit}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate;display:inline-block}
+.muted{color:var(--muted)}
+.wrap{max-width:1060px;margin:0 auto;padding:18px max(14px,env(safe-area-inset-left)) 72px max(14px,env(safe-area-inset-right));display:flex;flex-direction:column;gap:20px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+/* Header banner */
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px 16px 12px;display:flex;flex-direction:column;gap:16px}
+.hero-top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.status{font-size:13px;color:var(--muted)}.status.stale{color:var(--warn)}
+.ghost{background:transparent;border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:13px;color:var(--muted);transition:background-color .16s var(--ease),color .16s var(--ease)}
+.ghost:hover{background:var(--soft);color:var(--ink)}
+.count{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.count .big{font-size:clamp(56px,15vw,100px);line-height:1;font-weight:600;letter-spacing:-.03em}
+.count .lbl{font-size:clamp(17px,3.5vw,22px);font-weight:600}
+.count .sub{flex-basis:100%;color:var(--muted);font-size:14px}
+h2{font-size:16px;margin:0;font-weight:700}
+
+/* Semester health bar */
+.bar{position:relative;height:84px;margin-top:4px;user-select:none}
+.zone{position:absolute;top:0;bottom:30px;border:0;padding:0;border-radius:6px}
+.zone.brk{background:repeating-linear-gradient(135deg,var(--zone-break) 0 4px,transparent 4px 8px)}
+.zone.exm{background:var(--zone-exam)}
+.rail{position:absolute;inset-inline:0;bottom:30px;height:10px;border-radius:5px;background:var(--rail);overflow:hidden}
+.rail i{position:absolute;inset-block:0;inset-inline-start:0;border-radius:5px;transition:width 900ms var(--ease),background-color .4s}
+.tick{position:absolute;bottom:44px;width:5px;margin-inline-start:-2px;border:0;padding:0;border-radius:3px;opacity:.95;transition:transform .16s var(--ease)}
+.tick::before{content:"";position:absolute;inset:-4px -7px}
+.tick.done{opacity:.28}.tick:hover{transform:scaleY(1.12)}
+.edot{position:absolute;top:2px;width:16px;height:16px;margin-inline-start:-8px;border-radius:50%;background:var(--surface);border:3px solid var(--accent);padding:0}
+.today{position:absolute;top:0;bottom:22px;width:2px;margin-inline-start:-1px;background:var(--ink);pointer-events:none}
+.today span{position:absolute;top:100%;inset-inline-start:50%;transform:translateX(50%);font-size:11px;font-weight:700;white-space:nowrap;background:var(--ink);color:var(--bg);border-radius:4px;padding:0 5px;margin-top:2px}
+.mon{position:absolute;bottom:0;font-size:11px;color:var(--muted);white-space:nowrap;transform:translateX(50%)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;vertical-align:-1px;margin-inline-end:5px}
+
+/* Exam countdown */
+details.exams>summary{cursor:pointer;font-weight:700;font-size:15px;list-style:none;display:flex;align-items:center;gap:8px;padding:2px 0;width:max-content}
+details.exams>summary::before{content:"";width:8px;height:8px;border-inline-end:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);transition:transform .2s var(--ease)}
+details.exams[open]>summary::before{transform:rotate(-135deg)}
+details.exams>summary::-webkit-details-marker{display:none}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px;margin-top:10px}
+.card{text-align:start;background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;transition:border-color .16s var(--ease),transform .16s var(--ease)}
+.card:hover{border-color:var(--accent);transform:translateY(-1px)}
+.card .nm{display:flex;align-items:center;gap:7px;font-weight:700}
+.card .n{font-size:22px;font-weight:600}.card small{color:var(--muted);font-size:12.5px}
+.card small.go{color:var(--bad);font-weight:600}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+
+/* Tabs */
+.tabs{display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:thin}
+.tab{flex:none;display:flex;align-items:center;gap:7px;background:transparent;border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:14px;transition:background-color .16s var(--ease),border-color .16s var(--ease)}
+.tab:hover{background:var(--soft)}
+.tab[aria-selected="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.badge{background:var(--bad);color:#fff;border-radius:999px;font-size:11px;font-weight:700;min-width:18px;height:18px;line-height:18px;text-align:center;padding:0 5px}
+.pane{display:flex;flex-direction:column;gap:18px}
+.pane.enter{animation:rise .26s var(--ease) both}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* Overview */
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:1px}
+.tile b{font-family:var(--mono);font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile span{color:var(--muted);font-size:13px}.tile.bad b{color:var(--bad)}
+.group{display:flex;flex-direction:column;gap:8px}
+.group>h2{display:flex;align-items:baseline;gap:8px}.group>h2 small{color:var(--muted);font-weight:400;font-size:13px}
+.empty{color:var(--muted);font-size:14px;padding:4px 0}
+details.old>summary{cursor:pointer;color:var(--muted);font-size:14px;margin-bottom:8px}
+
+/* Task row */
+.task{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;transition:opacity .2s,border-color .16s var(--ease)}
+.task.done{opacity:.55}.task.done .ttl{text-decoration:line-through}.task.sel{border-color:var(--accent)}
+.check{width:20px;height:20px;margin:2px 0 0;accent-color:var(--accent)}
+.ttl{font-weight:600;unicode-bidi:plaintext;cursor:pointer}
+.tbody{min-width:0}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:3px 12px;color:var(--muted);font-size:13px;margin-top:2px}
+.cchip{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-weight:600;font-size:12.5px}
+.kchip{border:1px solid var(--line);border-radius:5px;padding:0 6px;font-size:11.5px}
+.rel{font-weight:600}.rel.warn{color:var(--warn)}.rel.bad{color:var(--bad)}
+.diff{letter-spacing:1px;color:var(--ink);font-size:11px}
+.link{background:none;border:0;padding:0;color:var(--accent);font-size:13px;text-decoration:underline}
+
+/* Course tab */
+.cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;direction:ltr;align-items:start}
+.cols>*{direction:rtl}
+@media (max-width:820px){.cols{grid-template-columns:minmax(0,1fr)}}
+.list,.side{display:flex;flex-direction:column;gap:10px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.panel .ttl{font-size:17px;cursor:default}
+.note{margin:0;color:var(--muted);font-size:14px}
+.topics{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.topics button{background:var(--soft);border:1px solid var(--line);border-radius:7px;padding:2px 9px;font-size:13px}
+.topics button:hover{border-color:var(--accent)}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.steps label{display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:14px}.steps input{margin-top:4px;accent-color:var(--accent)}
+.steps .sd span{text-decoration:line-through;color:var(--muted)}
+.sec{font-size:12px;font-weight:700;color:var(--muted);margin:4px 0 -4px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.btn{background:var(--accent);color:#fff;border:1px solid transparent;border-radius:9px;padding:7px 13px;font-weight:600;font-size:14px;transition:filter .16s var(--ease),transform .16s var(--ease)}
+:root[data-theme="dark"] .btn{color:#10131b}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn{color:#10131b}}
+.btn:hover{filter:brightness(1.08)}.btn:active{transform:translateY(1px)}
+.btn.alt{background:transparent;color:var(--ink);border-color:var(--line)}
+:root[data-theme="dark"] .btn.alt{color:var(--ink)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.alt{color:var(--ink)}}
+form.add{display:flex;gap:8px;flex-wrap:wrap}
+form.add input[type=text]{flex:1 1 180px;min-width:0}
+input[type=text],input[type=date],input[type=number]{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:7px 10px;unicode-bidi:plaintext}
+input[type=date],input[type=number]{direction:ltr}
+
+/* Popup */
+#pop{position:fixed;z-index:20;max-width:min(320px,calc(100vw - 16px));background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:12px 14px;display:flex;flex-direction:column;gap:6px;animation:pop .2s var(--ease) both;font-size:14px}
+#pop[hidden]{display:none}
+#pop b{font-size:15px}#pop .meta{margin:0}
+@keyframes pop{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:none}}
+.save{font-size:12px;color:var(--muted);min-height:16px}
+@media (prefers-reduced-motion:reduce){
+  .pane.enter,#pop{animation:none}.rail i,.card,.tick{transition:none}}
+</style></head><body>
+<div class="wrap" id="app" aria-live="polite"></div>
+<div id="pop" role="dialog" tabindex="-1" hidden></div>
+<script type="application/json" id="jarvis-data" data-source="01_University/Study Plan - Semester A.json"></script>
+<script>
+(function(){
+"use strict";
+var app=document.getElementById("app"),pop=document.getElementById("pop");
+var state;try{state=JSON.parse(document.getElementById("jarvis-data").textContent||"{}");}catch(e){state={};}
+if(!state.items||!state.config||!state.config.courses){app.textContent="נתוני לוח המעקב לא נמצאו ב-vault.";return;}
+var cfg=state.config,prefs=state.prefs=state.prefs||{};
+var DAY=864e5,HOUR=36e5,EST=[0.5,1.5,3,6,10];
+var route=(location.hash||"#overview").slice(1)||"overview",routeChanged=true;
+var selected=null,saveTimer=null,saveMsg="",popFor=null;
+
+/* ---- helpers ---- */
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
+function idc(id){return String(id).replace(/[^\w-]/g,"_");}
+function parseDay(s){return new Date(String(s).slice(0,10)+"T00:00");}
+function dayDiff(a,b){var x=new Date(a);x.setHours(0,0,0,0);var y=new Date(b);y.setHours(0,0,0,0);return Math.round((y-x)/DAY);}
+function dueOf(it){return it.due?new Date(it.due.length<=10?it.due+"T23:59":it.due):null;}
+function difficulty(it){var d=it.difficulty||Math.ceil((it.stress||5)/2);return Math.max(1,Math.min(5,d));}
+function estOf(it){return it.est!=null?+it.est:EST[difficulty(it)-1];}
+function rough(it){return it.est==null||it.estimateConfidence==="rough";}
+function fmtH(h){return h<1?Math.round(h*60)+" דק'":(Math.round(h*10)/10)+" שע'";}
+function fmtDue(d){return new Intl.DateTimeFormat("he-IL",{weekday:"short",day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"}).format(d);}
+function fmtDay(d){return new Intl.DateTimeFormat("he-IL",{day:"numeric",month:"numeric"}).format(d);}
+function rel(d){var ms=d-Date.now(),a=Math.abs(ms),t;
+  if(a<HOUR)t=Math.max(1,Math.round(a/6e4))+" דק'";else if(a<48*HOUR)t=Math.round(a/HOUR)+" שע'";else t=Math.floor(a/DAY)+" ימים";
+  return ms>=0?"בעוד "+t:"לפני "+t;}
+function relClass(d){var ms=d-Date.now();return ms<24*HOUR?"bad":ms<72*HOUR?"warn":"";}
+function dots(n){var s="";for(var i=1;i<=5;i++)s+=i<=n?"●":"○";return s;}
+var ccache={};
+function courseOf(it){
+  var key=(it.courseId||"")+"|"+(it.course||"");if(key in ccache)return ccache[key];var found=null;
+  cfg.courses.forEach(function(c){if(found)return;
+    if(it.courseId===c.id||it.course===c.name||(c.moodleName&&String(it.course||"").indexOf(c.moodleName)>=0))found=c;});
+  return ccache[key]=found;}
+function courseById(id){for(var i=0;i<cfg.courses.length;i++)if(cfg.courses[i].id===id)return cfg.courses[i];return null;}
+function isOpen(it){return !it.done&&!it.removed;}
+function live(){return state.items.filter(function(it){return !it.removed;});}
+function byDue(a,b){var da=dueOf(a),db=dueOf(b);if(da&&db)return da-db;return da?-1:db?1:0;}
+// Assignments first: a task (submission, quiz, exam, own to-do) comes before a lecture item, and within each kind
+// the earlier due date comes first. Lectures are still shown, just after the work they support.
+function kindRank(it){return it.kind==="lecture"?1:0;}
+function byPriority(a,b){return kindRank(a)-kindRank(b)||byDue(a,b);}
+function openLink(url){if(parent!==window)parent.postMessage({type:"jarvis:open-link",url:url},"*");else window.open(url,"_blank","noopener");}
+function vaultLink(path){return "obsidian://open?vault="+encodeURIComponent(cfg.vault||"Vault")+"&file="+encodeURIComponent(path);}
+function searchLink(q){return "obsidian://search?vault="+encodeURIComponent(cfg.vault||"Vault")+"&query="+encodeURIComponent(q);}
+function syncText(){
+  if(!cfg.lastRefresh)return {t:"Moodle: טרם סונכרן. הסנכרון היומי רץ בערב.",stale:false};
+  var m=Math.max(0,Math.round((Date.now()-new Date(cfg.lastRefresh))/6e4));
+  var t=m<1?"הרגע":m<60?"לפני "+m+" דק'":m<48*60?"לפני "+Math.round(m/60)+" שע'":"לפני "+Math.round(m/1440)+" ימים";
+  return {t:"Moodle סונכרן "+t+(cfg.refreshNote?" · "+cfg.refreshNote:""),stale:m>36*60};}
+
+/* ---- header: countdown, health bar, exam row ---- */
+function hero(cur){
+  var S=cfg.semester,now=new Date(),start=parseDay(S.start),exStart=parseDay(S.examStart),exEnd=parseDay(S.examEnd),clEnd=parseDay(S.classesEnd);
+  var big,lbl;
+  if(now<exStart){big=dayDiff(now,exStart);lbl="ימים עד תקופת המבחנים";}
+  else if(now<=new Date(exEnd.getTime()+DAY-1)){big=dayDiff(now,exEnd);lbl="ימים עד סוף תקופת המבחנים";}
+  else{big="—";lbl="הסמסטר הסתיים";}
+  var weeks=Math.ceil((dayDiff(start,clEnd)+1)/7),wk=Math.max(1,Math.min(weeks,Math.floor(dayDiff(start,now)/7)+1));
+  var sub=now<=clEnd?"שבוע "+wk+" מתוך "+weeks+" · הלימודים מסתיימים ב-"+fmtDay(clEnd):"";
+  var st=syncText(),theme=prefs.theme||"auto";
+  return '<header class="hero"><div class="hero-top"><span class="status'+(st.stale?" stale":"")+'">'+esc(st.t)+'</span>'+
+    '<button type="button" class="ghost" data-theme="1" aria-label="ערכת צבעים">ערכה: '+(theme==="light"?"בהירה":theme==="dark"?"כהה":"אוטומטית")+'</button></div>'+
+    '<div class="count"><span class="big num" id="big">'+big+'</span><span class="lbl">'+lbl+'</span>'+(sub?'<span class="sub">'+esc(sub)+'</span>':'')+'</div>'+
+    bar(cur?cur.id:null)+examRow()+'</header>';}
+
+function bar(filterId){
+  var S=cfg.semester,a=parseDay(S.start).getTime(),b=parseDay(S.examEnd).getTime()+DAY,tot=b-a;
+  function pct(t){return Math.max(0,Math.min(100,(t-a)/tot*100));}
+  var frac=Math.max(0,Math.min(1,(Date.now()-a)/tot)),hue=Math.round(140*(1-frac));
+  var h='<div><div class="bar" role="group" aria-label="התקדמות הסמסטר">';
+  (cfg.breaks||[]).forEach(function(z){var s=parseDay(z.start).getTime(),e=parseDay(z.end).getTime()+DAY;
+    h+='<button type="button" class="zone brk" style="inset-inline-start:'+pct(s)+'%;width:'+Math.max(.7,pct(e)-pct(s))+'%" data-zone="'+esc(z.label)+'|'+esc(z.start)+'|'+esc(z.end)+'" aria-label="'+esc(z.label)+'"></button>';});
+  var xs=parseDay(S.examStart).getTime();
+  h+='<button type="button" class="zone exm" style="inset-inline-start:'+pct(xs)+'%;width:'+(100-pct(xs))+'%" data-zone="תקופת מבחנים|'+esc(S.examStart)+'|'+esc(S.examEnd)+'" aria-label="תקופת מבחנים"></button>';
+  h+='<div class="rail"><i style="width:'+(frac*100)+'%;background:hsl('+hue+' 62% 42%)"></i></div>';
+  live().forEach(function(it){var d=dueOf(it),c=courseOf(it);if(!d||d<a||d>b)return;if(filterId&&(!c||c.id!==filterId))return;
+    h+='<button type="button" class="tick'+(it.done?" done":"")+'" style="inset-inline-start:'+pct(d.getTime())+'%;height:'+(8+4*difficulty(it))+'px;background:'+(c?c.color:"var(--muted)")+'" data-tick="'+esc(it.id)+'" aria-label="'+esc(it.title)+'"></button>';});
+  cfg.courses.forEach(function(c){if(!c.hasExam||!c.exam||(filterId&&filterId!==c.id))return;
+    h+='<button type="button" class="edot" style="inset-inline-start:'+pct(parseDay(c.exam).getTime())+'%;border-color:'+c.color+'" data-edot="'+esc(c.id)+'" aria-label="מבחן '+esc(c.name)+'"></button>';});
+  h+='<div class="today" style="inset-inline-start:'+pct(Date.now())+'%"><span>היום</span></div>';
+  var m=new Date(a);m=new Date(m.getFullYear(),m.getMonth()+1,1);
+  for(;m.getTime()<b;m=new Date(m.getFullYear(),m.getMonth()+1,1))h+='<span class="mon" style="inset-inline-start:'+pct(m.getTime())+'%">'+new Intl.DateTimeFormat("he-IL",{month:"short"}).format(m)+'</span>';
+  h+='</div><div class="legend"><span><i class="dot" style="background:var(--ink);width:2px;height:12px;border-radius:1px"></i>היום</span><span><i class="dot" style="background:var(--zone-break);border:1px solid var(--line);border-radius:2px"></i>חופשה</span><span><i class="dot" style="background:var(--zone-exam);border:1px solid var(--line);border-radius:2px"></i>תקופת מבחנים</span><span>קו = הגשה, גבוה = קשה</span><span><i class="dot" style="background:var(--surface);border:3px solid var(--accent)"></i>מבחן</span>'+(filterId?'<span>מוצג רק הקורס הנבחר</span>':'')+'</div></div>';
+  return h;}
+
+function examRow(){
+  var cs=cfg.courses.filter(function(c){return c.hasExam;}),now=new Date(),S=cfg.semester;
+  var h='<details class="exams" id="examrow"'+(prefs.examRowOpen!==false?" open":"")+'><summary>ספירה לאחור למבחנים</summary><div class="cards">';
+  if(!cs.length)h+='<p class="empty">אין קורסים עם מבחן. סמן בלשונית הקורס.</p>';
+  cs.forEach(function(c){var ex=c.exam?parseDay(c.exam):null,buf=c.buffer!=null?c.buffer:cfg.defaultBuffer,days=ex?dayDiff(now,ex):null,go=ex?days-buf:null;
+    h+='<button type="button" class="card" data-card="'+esc(c.id)+'"><span class="nm"><i class="dot" style="background:'+c.color+'"></i>'+esc(c.abbr)+'</span>'+
+      (ex?'<span class="n num">'+days+'</span><small>ימים למבחן</small><small class="'+(go<=0?"go":"")+'">'+(go>0?"להתחיל ללמוד בעוד "+go+" ימים":"הגיע הזמן להתחיל ללמוד")+'</small>'
+         :'<span class="n num">—</span><small>תאריך המבחן לא נקבע</small><small>תקופה: '+fmtDay(parseDay(S.examStart))+'–'+fmtDay(parseDay(S.examEnd))+'. לחץ כדי לקבוע</small>')+'</button>';});
+  return h+'</div></details>';}
+
+/* ---- task rows ---- */
+function taskRow(it,withCourse){
+  var c=courseOf(it),d=dueOf(it),df=difficulty(it),id="c-"+idc(it.id),r=rough(it);
+  var h='<article class="task'+(it.done?" done":"")+(selected===it.id?" sel":"")+'" data-id="'+esc(it.id)+'"><input class="check" type="checkbox" id="'+id+'" data-check="'+esc(it.id)+'"'+(it.done?" checked":"")+' aria-label="סיימתי: '+esc(it.title)+'">'+
+    '<div class="tbody"><label class="ttl" for="'+id+'" data-pick="'+esc(it.id)+'">'+esc(it.title)+'</label><div class="meta">';
+  if(withCourse)h+='<span class="cchip"><i class="dot" style="background:'+(c?c.color:"var(--muted)")+'"></i>'+esc(c?c.abbr:(it.course||"אחר"))+'</span>';
+  if(it.kind==="lecture")h+='<span class="kchip">הרצאות</span>';
+  if(it.own)h+='<span class="kchip">שלי</span>';
+  h+=d?'<span class="when num">'+esc(fmtDue(d))+'</span><span class="rel '+(it.done?"":relClass(d))+'" data-due="'+esc(it.due)+'">'+esc(rel(d))+'</span>':'<span>ללא תאריך</span>';
+  h+='<span class="diff" role="img" aria-label="קושי '+df+' מתוך 5" title="קושי '+df+' מתוך 5">'+dots(df)+'</span>'+
+     '<span class="est num" title="'+(r?"הערכה גסה":"הערכת זמן")+'">~'+esc(fmtH(estOf(it)))+(r?"?":"")+'</span>';
+  (it.files||[]).forEach(function(f){h+='<button type="button" class="link" data-link="'+esc(f.u)+'">'+esc(f.n)+'</button>';});
+  return h+'</div></div></article>';}
+
+/* ---- overview ---- */
+function overview(){
+  var now=Date.now(),items=live(),open=items.filter(isOpen).sort(byDue),end7=now+7*DAY,eod=new Date();eod.setHours(23,59,59,999);
+  var past=[],older=[],today=[],next7=[],later=[],nodate=[];
+  open.forEach(function(it){var d=dueOf(it);
+    if(!d)nodate.push(it);
+    else if(d.getTime()<now)(now-d.getTime()<=21*DAY?past:older).push(it);
+    else if(d<=eod)today.push(it);else if(d.getTime()<=end7)next7.push(it);else later.push(it);});
+  var due7=today.concat(next7),hours=due7.reduce(function(s,it){return s+estOf(it);},0),anyRough=due7.some(rough);
+  var done=items.filter(function(it){return it.done;}).length;
+  function group(title,list,empty,extra){list=list.slice().sort(byPriority);return '<section class="group"><h2>'+title+' <small class="num">'+list.length+'</small></h2>'+(list.length?list.map(function(it){return taskRow(it,true);}).join(""):'<p class="empty">'+empty+'</p>')+(extra||"")+'</section>';}
+  var h='<div class="tiles">'+
+    '<div class="tile"><b>'+due7.length+'</b><span>להגשה ב-7 הימים הקרובים</span></div>'+
+    '<div class="tile"><b>'+(due7.length?"~"+esc(fmtH(hours)):"0")+'</b><span>שעות משוערות השבוע'+(anyRough?" (הערכה גסה)":"")+'</span></div>'+
+    '<div class="tile'+(past.length?" bad":"")+'"><b>'+past.length+'</b><span>עברו ולא סומנו (3 שבועות)</span></div>'+
+    '<div class="tile"><b>'+done+'/'+items.length+'</b><span>סומנו כבוצעו</span></div></div>';
+  h+=group("עבר: סמן אם הוגש",past,"הכול מסומן בשלושת השבועות האחרונים.",
+    older.length?'<details class="old"><summary>ישנים יותר, לא סומנו ('+older.length+')</summary><div class="group">'+older.map(function(it){return taskRow(it,true);}).join("")+'</div></details>':"");
+  h+=group("היום",today,"אין הגשות היום.")+group("7 הימים הקרובים",next7,"אין הגשות בשבוע הקרוב.")+group("בהמשך",later,"אין עוד הגשות מתוכננות.");
+  h+=group("בלי תאריך",nodate,"אין משימות בלי תאריך.");
+  return h;}
+
+/* ---- course tab ---- */
+function nextUp(c){
+  var list=live().filter(function(it){var x=courseOf(it);return x&&x.id===c.id;}),open=list.filter(isOpen).sort(byPriority);
+  var it=null;for(var i=0;i<list.length;i++)if(list[i].id===selected)it=list[i];
+  if(!it)it=open.filter(function(x){var d=dueOf(x);return d&&d.getTime()>=Date.now();})[0]||open[0]||null;
+  if(!it)return '<section class="panel"><h2>הבא בתור</h2><p class="empty">אין משימות פתוחות בקורס הזה.</p></section>';
+  var d=dueOf(it),r=rough(it),h='<section class="panel"><h2>'+(selected===it.id?"נבחר":"הבא בתור")+'</h2><div class="ttl">'+esc(it.title)+'</div><div class="meta">'+
+    (d?'<span class="when num">'+esc(fmtDue(d))+'</span><span class="rel '+relClass(d)+'" data-due="'+esc(it.due)+'">'+esc(rel(d))+'</span>':"<span>ללא תאריך</span>")+
+    '<span class="diff" aria-label="קושי '+difficulty(it)+' מתוך 5">'+dots(difficulty(it))+'</span><span class="est num">~'+esc(fmtH(estOf(it)))+(r?"?":"")+'</span></div>';
+  var note=it.estNote||it.why;if(note)h+='<p class="note">'+esc(note)+'</p>';
+  if(r&&!it.topics)h+='<p class="note">הערכה גסה: הנושאים של המשימה עוד לא ידועים.</p>';
+  if(it.topics&&it.topics.length){h+='<p class="sec">מה החומר מכסה</p><ul class="topics">'+it.topics.map(function(t){return '<li><button type="button" data-link="'+esc(searchLink(t))+'" title="חפש בפתקים">'+esc(t)+'</button></li>';}).join("")+'</ul>';}
+  if(it.tasks&&it.tasks.length){h+='<p class="sec">מה לעשות</p><ul class="steps">'+it.tasks.map(function(t,i){var sid="s-"+idc(it.id)+"-"+i;return '<li class="'+(t.done?"sd":"")+'"><label for="'+sid+'"><input type="checkbox" id="'+sid+'" data-sub="'+esc(it.id)+'" data-i="'+i+'"'+(t.done?" checked":"")+'><span>'+esc(t.t)+'</span></label></li>';}).join("")+'</ul>';}
+  if(it.files&&it.files.length)h+='<p class="sec">קבצים</p><div class="row">'+it.files.map(function(f){return '<button type="button" class="link" data-link="'+esc(f.u)+'">'+esc(f.n)+'</button>';}).join("")+'</div>';
+  h+='<div class="row"><button type="button" class="btn" data-link="'+esc(it.url||"https://lemida.biu.ac.il/my/")+'">'+(it.url?"פתח במודל":"פתח את למדה")+'</button>'+
+     (c.index?'<button type="button" class="btn alt" data-link="'+esc(vaultLink(c.index))+'">פתקי הקורס</button>':"")+'</div></section>';
+  return h;}
+
+function examInfo(c){
+  var ex=c.exam?parseDay(c.exam):null,buf=c.buffer!=null?c.buffer:cfg.defaultBuffer,S=cfg.semester;
+  var h='<section class="panel"><h2>מבחן</h2><label class="row" style="align-items:center"><input type="checkbox" data-hasexam="'+esc(c.id)+'"'+(c.hasExam?" checked":"")+'> <span>יש מבחן סופי בקורס</span></label>';
+  if(c.hasExam){
+    if(ex){var days=dayDiff(new Date(),ex),go=days-buf;h+='<p class="note"><b class="num">'+days+'</b> ימים למבחן ('+esc(fmtDay(ex))+') · '+(go>0?"להתחיל ללמוד בעוד "+go+" ימים":"הגיע הזמן להתחיל ללמוד")+'</p>';}
+    else h+='<p class="note">תאריך המבחן לא נקבע. תקופת המבחנים: '+fmtDay(parseDay(S.examStart))+'–'+fmtDay(parseDay(S.examEnd))+'.</p>';
+    h+='<button type="button" class="btn alt" data-card="'+esc(c.id)+'">קבע תאריך וימי הכנה</button>';}
+  return h+'</section>';}
+
+function coursePane(c){
+  var list=live().filter(function(it){var x=courseOf(it);return x&&x.id===c.id;}),open=list.filter(isOpen).sort(byPriority),done=list.filter(function(it){return it.done;}).sort(byDue);
+  var h='<div class="cols"><section class="list"><h2><span class="dot" style="background:'+c.color+'"></span> '+esc(c.name)+' <small class="muted num">'+open.length+' פתוחות</small></h2>'+
+    '<form class="add" data-add="'+esc(c.id)+'"><input type="text" name="t" placeholder="משימה חדשה משלי…" aria-label="משימה חדשה" autocomplete="off"><input type="date" name="d" aria-label="תאריך (לא חובה)"><button class="btn" type="submit">הוסף</button></form>';
+  h+=open.length?open.map(function(it){return taskRow(it,false);}).join(""):'<p class="empty">אין משימות פתוחות.</p>';
+  if(done.length)h+='<details class="old"><summary>בוצעו ('+done.length+')</summary><div class="group">'+done.map(function(it){return taskRow(it,false);}).join("")+'</div></details>';
+  return h+'</section><aside class="side">'+nextUp(c)+examInfo(c)+'</aside></div>';}
+
+/* ---- tabs and render ---- */
+function tabs(){
+  var h='<nav class="tabs" role="tablist" aria-label="קורסים">',end7=Date.now()+7*DAY;
+  function tab(id,label,color,badge){return '<button type="button" role="tab" class="tab" id="tab-'+esc(id)+'" data-tab="'+esc(id)+'" aria-selected="'+(route===id)+'" tabindex="'+(route===id?0:-1)+'">'+(color?'<i class="dot" style="background:'+color+'"></i>':"")+esc(label)+(badge?'<span class="badge num" aria-label="'+badge+' להגשה השבוע">'+badge+'</span>':"")+'</button>';}
+  var all=live().filter(isOpen).filter(function(it){var d=dueOf(it);return d&&d.getTime()<=end7&&d.getTime()>=Date.now()-DAY;});
+  h+=tab("overview","סקירה",null,all.length);
+  cfg.courses.forEach(function(c){var n=all.filter(function(it){var x=courseOf(it);return x&&x.id===c.id;}).length;h+=tab(c.id,c.abbr,c.color,n);});
+  return h+'</nav>';}
+
+function render(){
+  var y=window.scrollY||0,active=document.activeElement&&document.activeElement.id;
+  if(route!=="overview"&&!courseById(route))route="overview";
+  var cur=courseById(route);
+  app.innerHTML=hero(cur)+tabs()+'<main class="pane'+(routeChanged?" enter":"")+'" role="tabpanel" aria-labelledby="tab-'+esc(route)+'">'+(cur?coursePane(cur):overview())+'</main><p class="save" id="save">'+esc(saveMsg)+'</p>';
+  routeChanged=false;
+  if(active){var a=document.getElementById(active);if(a)a.focus({preventScroll:true});}
+  window.scrollTo(0,y);}
+
+/* ---- popups ---- */
+function showPop(anchor,html){
+  pop.innerHTML=html;pop.hidden=false;popFor=anchor;
+  var r=anchor.getBoundingClientRect(),w=pop.offsetWidth,h=pop.offsetHeight;
+  var x=Math.min(Math.max(8,r.left+r.width/2-w/2),window.innerWidth-w-8),yy=r.bottom+8;
+  if(yy+h>window.innerHeight-8)yy=Math.max(8,r.top-h-8);
+  pop.style.left=x+"px";pop.style.top=yy+"px";pop.focus({preventScroll:true});}
+function hidePop(){pop.hidden=true;popFor=null;}
+function taskPop(it){
+  var c=courseOf(it),d=dueOf(it);
+  return '<b>'+esc(it.title)+'</b><div class="meta"><span class="cchip"><i class="dot" style="background:'+(c?c.color:"var(--muted)")+'"></i>'+esc(c?c.name:it.course)+'</span></div>'+
+    (d?'<div class="meta"><span class="num">'+esc(fmtDue(d))+'</span><span class="rel '+relClass(d)+'">'+esc(rel(d))+'</span></div>':"")+
+    '<div class="meta"><span class="diff">'+dots(difficulty(it))+'</span><span class="num">~'+esc(fmtH(estOf(it)))+'</span>'+(it.done?"<span>בוצע</span>":"")+'</div>'+
+    (c?'<button type="button" class="btn alt" data-tab="'+esc(c.id)+'">פתח את הקורס</button>':"");}
+function examPop(c){
+  var ex=c.exam||"",buf=c.buffer!=null?c.buffer:cfg.defaultBuffer;
+  return '<form data-exam="'+esc(c.id)+'" style="display:flex;flex-direction:column;gap:8px"><b>'+esc(c.name)+': מבחן</b>'+
+    '<label>תאריך המבחן<br><input type="date" name="d" value="'+esc(ex)+'" min="'+esc(cfg.semester.examStart)+'" max="'+esc(cfg.semester.examEnd)+'"></label>'+
+    '<label>ימי הכנה לפני המבחן<br><input type="number" name="b" min="0" max="60" value="'+buf+'"></label>'+
+    '<div class="row"><button class="btn" type="submit">שמור</button><button class="btn alt" type="button" data-close="1">סגור</button></div></form>';}
+
+/* ---- saving ---- */
+function scheduleSave(){
+  saveMsg="שומר…";var s=document.getElementById("save");if(s)s.textContent=saveMsg;
+  clearTimeout(saveTimer);saveTimer=setTimeout(function(){parent.postMessage({type:"jarvis:save-data",data:state},"*");},700);}
+window.addEventListener("message",function(e){var m=e.data||{};if(m.type!=="jarvis:saved")return;
+  saveMsg=m.ok?"נשמר ב-vault.":"השמירה נכשלה: "+(m.error||"");var s=document.getElementById("save");if(s)s.textContent=saveMsg;});
+function item(id){for(var i=0;i<state.items.length;i++)if(state.items[i].id===id)return state.items[i];return null;}
+
+/* ---- events ---- */
+function go(id){route=id;routeChanged=true;hidePop();if(location.hash!=="#"+id)location.hash=id;render();}
+app.addEventListener("click",function(e){
+  var t=e.target.closest("[data-tab],[data-tick],[data-edot],[data-zone],[data-card],[data-link],[data-theme],[data-pick]");if(!t)return;
+  if(t.dataset.tab){go(t.dataset.tab);return;}
+  if(t.dataset.link){openLink(t.dataset.link);return;}
+  if(t.dataset.theme){var order=["auto","light","dark"];prefs.theme=order[(order.indexOf(prefs.theme||"auto")+1)%3];applyTheme();scheduleSave();render();return;}
+  if(t.dataset.pick){var cur=courseById(route);if(cur){selected=t.dataset.pick;e.preventDefault();var y=window.scrollY;render();window.scrollTo(0,y);}return;}
+  if(t.dataset.tick){var it=item(t.dataset.tick);if(it)showPop(t,taskPop(it));return;}
+  if(t.dataset.zone){var p=t.dataset.zone.split("|");showPop(t,'<b>'+esc(p[0])+'</b><div class="meta"><span class="num">'+esc(fmtDay(parseDay(p[1])))+' – '+esc(fmtDay(parseDay(p[2])))+'</span></div>');return;}
+  if(t.dataset.edot||t.dataset.card){var c=courseById(t.dataset.edot||t.dataset.card);if(c)showPop(t,examPop(c));}
+});
+document.addEventListener("click",function(e){if(!pop.hidden&&!pop.contains(e.target)&&!(popFor&&popFor.contains(e.target))&&!e.target.closest("[data-tick],[data-edot],[data-zone],[data-card]"))hidePop();});
+pop.addEventListener("click",function(e){var c=e.target.closest("[data-close],[data-tab]");if(!c)return;if(c.dataset.tab)go(c.dataset.tab);else hidePop();});
+document.addEventListener("keydown",function(e){
+  if(e.key==="Escape")hidePop();
+  var tab=e.target.closest&&e.target.closest('[role="tab"]');
+  if(tab&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){var all=[].slice.call(document.querySelectorAll('[role="tab"]')),i=all.indexOf(tab),n=e.key==="ArrowLeft"?i+1:i-1;
+    if(all[n]){e.preventDefault();go(all[n].dataset.tab);var f=document.getElementById("tab-"+all[n].dataset.tab);if(f)f.focus();}}});
+app.addEventListener("change",function(e){
+  var el=e.target;
+  if(el.dataset.check){var it=item(el.dataset.check);if(!it)return;it.done=el.checked;it.doneAt=el.checked?new Date().toISOString():null;scheduleSave();render();}
+  else if(el.dataset.sub){var s=item(el.dataset.sub);if(!s)return;s.tasks[+el.dataset.i].done=el.checked;scheduleSave();render();}
+  else if(el.dataset.hasexam){var c=courseById(el.dataset.hasexam);if(!c)return;c.hasExam=el.checked;scheduleSave();render();}});
+app.addEventListener("submit",function(e){
+  var f=e.target;
+  if(f.dataset.add){e.preventDefault();var c=courseById(f.dataset.add),t=f.elements.t.value.trim();if(!c||!t)return;
+    var d=f.elements.d.value;
+    state.items.push({id:"own-"+Date.now().toString(36),week:"ongoing",due:d?d+"T23:59":null,course:c.name,courseId:c.id,title:t,stress:3,why:"",done:false,tasks:[],kind:"todo",own:true});
+    scheduleSave();render();var inp=app.querySelector('form.add input[name="t"]');if(inp)inp.focus();}});
+pop.addEventListener("submit",function(e){
+  var f=e.target;if(!f.dataset.exam)return;e.preventDefault();var c=courseById(f.dataset.exam);if(!c)return;
+  c.exam=f.elements.d.value||null;var b=parseInt(f.elements.b.value,10);c.buffer=isNaN(b)?null:Math.max(0,Math.min(60,b));
+  hidePop();scheduleSave();render();});
+app.addEventListener("toggle",function(e){if(e.target.id==="examrow"){prefs.examRowOpen=e.target.open;scheduleSave();}},true);
+window.addEventListener("hashchange",function(){var id=(location.hash||"#overview").slice(1)||"overview";if(id!==route){route=id;routeChanged=true;render();}});
+
+function applyTheme(){var t=prefs.theme||"auto";if(t==="auto")document.documentElement.removeAttribute("data-theme");else document.documentElement.setAttribute("data-theme",t);}
+applyTheme();render();
+// Every minute the relative times and the countdown move on; typing or an open popup is never disturbed.
+setInterval(function(){
+  var typing=document.activeElement&&/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)&&document.activeElement.type!=="checkbox";
+  if(!pop.hidden||typing){app.querySelectorAll("[data-due]").forEach(function(n){var d=new Date(n.getAttribute("data-due").length<=10?n.getAttribute("data-due")+"T23:59":n.getAttribute("data-due"));n.textContent=rel(d);});return;}
+  render();},60000);
+})();
+</script>
+</body></html>
