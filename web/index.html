@@ -2035,7 +2035,7 @@
   // A long poll (the Brain answers when something happens, or after 25 s) keeps the microphone open while this
   // window is open, even hidden in the tray, where timers slow down but answers still arrive at once.
   const earsButton = document.getElementById("ears");
-  let earsOn = false, earsSeq = -1, earsHint = null, earsNode = null;
+  let earsOn = false, earsSeq = -1, earsHint = null, earsNode = null, earsFollowing = false;
   function showEars(state) {
     earsButton.hidden = false;
     earsButton.setAttribute("aria-pressed", String(earsOn));
@@ -2056,6 +2056,7 @@
   function earsEvent(e) {
     if (Date.now() / 1000 - e.at > 20) return;  // from before this window was listening
     if (e.type === "wake") {
+      earsFollowing = Boolean(e.follow);  // a silent follow-up window is not worth a warning
       stopSpeaking();
       window.jarvisChat(true);
       dropEarsHint();
@@ -2071,11 +2072,10 @@
       growInput();
       heardByVoice = true;
       document.getElementById("command").requestSubmit();
-    } else {
-      const wasFollow = earsHint && earsHint.textContent.startsWith("🎤 Go on");
+    } else if (e.type === "error" || e.type === "nothing") {  // any other event type is ignored, not an error
       dropEarsHint();
       if (e.type === "error") say("ai warn", "Hands-free: " + e.message);
-      else if (!wasFollow) say("ai warn", "I didn't catch that. Say \"Hey Jarvis\" and try again.");
+      else if (!earsFollowing) say("ai warn", "I didn't catch that. Say \"Hey Jarvis\" and try again.");
       if (!pending) window.jarvisState("idle");
     }
   }
