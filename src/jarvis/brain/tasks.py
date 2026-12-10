@@ -184,6 +184,14 @@ ROUTER_LOCAL_LINE: Final = (
     "text given in the request, drafting a short message, a greeting. Never for anything about the user's notes, "
     "projects, jobs, plans or memory.\n"
 )
+# A strong local model (JARVIS_LOCAL_TIER=strong, the desktop's GPU) also takes general questions, which would
+# otherwise go to Haiku or Sonnet: the tokens saved are the point. Still nothing that needs tools or the user's data.
+ROUTER_LOCAL_STRONG_LINE: Final = (
+    "local: a reply from general knowledge or from text given in the request, needing no files, notes, memory, "
+    "tools, web or current information: rewording, translating or summarizing given text, drafting a message, "
+    "explaining a concept or how something works, a definition, a general question, a greeting. Never for "
+    "anything about the user's notes, projects, jobs, plans or memory, and never for a task to carry out.\n"
+)
 
 
 ROUTER_GEMINI_LINE: Final = (
@@ -193,9 +201,29 @@ ROUTER_GEMINI_LINE: Final = (
 )
 
 
-def router_prompt(local: bool, gemini: bool = False) -> str:
-    return (ROUTER_PROMPT.replace("{local}", ROUTER_LOCAL_LINE if local else "")
-            .replace("{gemini}", ROUTER_GEMINI_LINE if gemini else ""))
+def router_prompt(local: bool, gemini: bool = False, strong: bool = False) -> str:
+    line = (ROUTER_LOCAL_STRONG_LINE if strong else ROUTER_LOCAL_LINE) if local else ""
+    return ROUTER_PROMPT.replace("{local}", line).replace("{gemini}", ROUTER_GEMINI_LINE if gemini else "")
+
+
+# Words that keep a request away from the local model whatever the router says: it has no tools, so anything
+# about the user's own things, a task to carry out, or current information is beyond it. On 10.12.2026 Haiku
+# sent "start implementing <a Jarvis feature>" to the local model, which spent 198 s inventing a job-interview
+# simulator. A false match only costs a Claude call; a miss costs a wrong answer.
+NOT_LOCAL_RE: Final = re.compile(
+    r"remember|forget|memory|my notes|vault|obsidian|project|jarvis|\bjobs?\b|resume|\bcv\b|implement|build|"
+    r"\bfix|debug|install|deploy|refactor|commit|branch|repo\b|\bcode\b|script|\bfiles?\b|folder|schedule|remind|"
+    r"calendar|inbox|search|look up|latest|news|weather|price|"
+    r"זכור|תזכור|לזכור|תשכח|זיכרון|הערות|פתק|אובסידיאן|פרויקט|ג'רביס|ג׳רביס|גארביס|ג'ארביס|גרביס|משרה|משרות|"
+    r"קורות חיים|תיישם|ליישם|יישום|תבנה|לבנות|תתקן|לתקן|תתקין|להתקין|קוד|סקריפט|קובץ|קבצים|תיקייה|תזכיר|יומן|"
+    r"המייל שלי|במייל|תחפש|לחפש|חפש|עדכני|חדשות|מזג אוויר|מחיר|תתחיל",
+    re.IGNORECASE,
+)
+
+
+def local_fits(prompt: str) -> bool:
+    """Whether the router may offer the local model for this request at all."""
+    return not NOT_LOCAL_RE.search(prompt)
 
 
 CHANGES_LINE: Final = (
@@ -606,6 +634,7 @@ class ClaudeCode:
     mcps: McpRegistry | None = None
     mcps_config: Path | None = None
     gemini_route: bool = False  # the router may answer gemini (a GeminiChat is set on the queue)
+    local_strong: bool = False  # the local model is a strong one (JARVIS_LOCAL_TIER=strong): it takes more requests
     # The user's claude.ai connectors (connectors.py): chat requests run on the CLI's own sign-in, without
     # --strict-mcp-config, with the connectors' read tools allowed.
     connectors: bool = False
@@ -820,7 +849,7 @@ class ClaudeCode:
         """The model for a request, chosen by Haiku with no tools; Sonnet when that call fails."""
         result = self._run(
             ["--model", "haiku", "--tools", "", "--no-session-persistence"],
-            router_prompt(local, self.gemini_route) + prompt[:2000], ROUTER_TIMEOUT_SECONDS,
+            router_prompt(local, self.gemini_route, self.local_strong) + prompt[:2000], ROUTER_TIMEOUT_SECONDS,
         )
         return parse_route(result.answer, local, self.gemini_route) if result.ok else DEFAULT_MODEL
 
@@ -1138,12 +1167,16 @@ class TaskQueue:
         model, prompt = split_override(task.prompt)
         prompt = prompt or task.prompt
         model = MODES.get(model, model) if model is not None else None
+        chosen = model is not None  # /local by hand is obeyed; the router's local is checked against local_fits
         local = self._local is not None and self._local.available()
+        fits = local_fits(prompt)
         if model is None:
             # A short simple message goes straight to Haiku: the router is a whole Claude call (5 to 8 s).
-            model = quick_route(prompt) or self._agent.route(prompt, local)
+            model = quick_route(prompt) or self._agent.route(prompt, local and fits)
         if model == LOCAL and not local:
             model = LOCAL_FALLBACK
+        elif model == LOCAL and not chosen and not fits:
+            model = DEFAULT_MODEL
         if model == TEAM:
             model, prompt = TEAM_LEAD_MODEL, TEAM_ORDER + prompt
         elif model == RESEARCH:

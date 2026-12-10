@@ -46,7 +46,8 @@ class Settings:
     # More addresses to listen on, like the desktop's Tailscale IP so the laptop reaches it while the HUD
     # itself stays on JARVIS_HOST (127.0.0.1). Until local-first sync is built (docs/sync.md).
     extra_hosts: tuple[str, ...] = ()
-    local_model: str = ""  # the Ollama model for light requests; empty turns the local model off
+    local_model: str = ""  # the Ollama model(s) for requests with no tools, best first; empty turns it off
+    local_tier: str = "light"  # JARVIS_LOCAL_TIER: "strong" (the desktop's GPU) also gives it general questions
     local_on_battery: bool = False  # JARVIS_LOCAL_ON_BATTERY: run the local model on battery too (it drains it fast)
     data_dir: Path = Path("data")  # chats and the run log
     # The daily brief. Mail: an IMAP account with an app password, read only. Calendars: secret iCal addresses.
@@ -141,6 +142,9 @@ class Settings:
         # The backup page on the laptop (http://127.0.0.1:<port>) calls the desktop from its own origin.
         origins = get("JARVIS_CORS_ORIGINS") or f"http://127.0.0.1:{port_text},http://localhost:{port_text}"
         local_model = get("JARVIS_LOCAL_MODEL") or "gemma4:latest"
+        local_tier = (get("JARVIS_LOCAL_TIER") or "light").lower()
+        if local_tier not in ("light", "strong"):
+            raise ConfigError(f"JARVIS_LOCAL_TIER must be light or strong, got {local_tier!r}")
         jobfinder_path = jobfinder_dir if jobfinder_dir.is_absolute() else (base / jobfinder_dir).resolve()
         jobfinder_env = read_env_file(jobfinder_path / ".env")
         origin = get("JARVIS_ORIGIN") or ("laptop" if role == "backup" else "desktop")
@@ -184,6 +188,7 @@ class Settings:
             else (),
             local_on_battery=(get("JARVIS_LOCAL_ON_BATTERY") or "0").lower() in ("1", "on", "true", "yes"),
             local_model="" if role == "backup" or local_model.lower() == "off" else local_model,
+            local_tier=local_tier,
             data_dir=(base / Path(get("JARVIS_DATA_DIR") or "data")).resolve(),
             brief_email_account=get("BRIEF_EMAIL_ACCOUNT"),
             brief_email_password=get("BRIEF_EMAIL_APP_PASSWORD").replace(" ", ""),

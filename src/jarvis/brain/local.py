@@ -1,7 +1,9 @@
-"""The local model: a chat model served by Ollama on the desktop's GPU, for light requests.
+"""The local model: a chat model served by Ollama on this computer, for requests that need no tools.
 
 It has no tools: it cannot read the vault or write memory, so the router sends it only requests that need
-neither. It gets Jarvis's memory index and the recent turns of the chat, and nothing leaves the desktop.
+neither. It gets Jarvis's memory index and the recent turns of the chat, and nothing leaves the computer.
+The desktop runs a strong one on its GPU (JARVIS_LOCAL_TIER=strong); the laptop a light one, and only on AC power.
+JARVIS_LOCAL_MODEL may list several models, best first: the first one Ollama has answers.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ HISTORY_TURNS: Final = 12
 KEEP_ALIVE: Final = "30m"  # keeps the model loaded between requests; the first one loads it (~1 minute)
 
 INSTRUCTIONS: Final = (
-    "You are Jarvis, the personal assistant of the user, running as a local model on the user's home desktop. "
+    "You are Jarvis, the personal assistant of the user, running as a local model on the user's own computer. "
     "You have no tools: you cannot read files, notes or the web, and you cannot change your memory. "
     "If a request needs any of that, say so in one line and suggest asking again starting with /sonnet. "
     "Answer in the language of the request. Be concise: short paragraphs or lists in Markdown, "
@@ -52,24 +54,31 @@ def get_json(url: str, timeout: float) -> object:
 
 @dataclass(frozen=True, slots=True)
 class OllamaChat:
-    model: str = DEFAULT_LOCAL_MODEL
+    model: str = DEFAULT_LOCAL_MODEL  # one Ollama model, or several separated by commas, best first
     memory: Path | None = None  # the memory folder; its index goes in the system message
     url: str = OLLAMA_URL
     post: PostJson = field(default=post_json)
     get: GetJson = field(default=get_json)
     allowed: Callable[[], bool] = field(default=lambda: True)  # false while the computer should not run it
 
-    def available(self) -> bool:
-        """Ollama answers and has the model, and this computer may run it now (not on battery)."""
-        if not self.allowed():
-            return False
+    @property
+    def choices(self) -> tuple[str, ...]:
+        names = tuple(_tagged(n.strip()) for n in self.model.split(",") if n.strip())
+        return names or (DEFAULT_LOCAL_MODEL,)
+
+    def pick(self) -> str | None:
+        """The first of the choices that Ollama has, or None when Ollama is down or has none of them."""
         try:
             data = self.get(f"{self.url}/api/tags", PROBE_TIMEOUT_SECONDS)
         except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
-            return False
+            return None
         models = data.get("models") if isinstance(data, dict) else None
         names = {m.get("name") for m in models if isinstance(m, dict)} if isinstance(models, list) else set()
-        return self.model in names
+        return next((name for name in self.choices if name in names), None)
+
+    def available(self) -> bool:
+        """Ollama answers and has one of the models, and this computer may run it now (not on battery)."""
+        return self.allowed() and self.pick() is not None
 
     def messages(self, prompt: str, history: Sequence[Turn]) -> list[dict[str, str]]:
         system = INSTRUCTIONS
@@ -85,7 +94,7 @@ class OllamaChat:
 
     def chat(self, prompt: str, history: Sequence[Turn]) -> RunResult:
         body: dict[str, object] = {
-            "model": self.model, "stream": False, "keep_alive": KEEP_ALIVE,
+            "model": self.pick() or self.choices[0], "stream": False, "keep_alive": KEEP_ALIVE,
             "messages": self.messages(prompt, history),
         }
         try:
@@ -112,6 +121,11 @@ class OllamaChat:
             return (self.memory / MEMORY_INDEX).read_text(encoding="utf-8")
         except OSError:
             return ""
+
+
+def _tagged(name: str) -> str:
+    """Ollama lists every model with its tag: "gemma4" is "gemma4:latest"."""
+    return name if ":" in name else f"{name}:latest"
 
 
 def _int(value: object) -> int | None:
