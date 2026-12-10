@@ -45,7 +45,7 @@
     position: relative;
     height: 100vh;
     display: grid;
-    grid-template-columns: minmax(220px, 290px) 1fr minmax(220px, 290px);
+    grid-template-columns: minmax(220px, 290px) minmax(0, 1fr) minmax(220px, 290px);
     grid-template-rows: 64px minmax(0, 1fr) auto;
     gap: 14px;
     padding: 18px 22px;
@@ -276,7 +276,7 @@
   /* Work mode: a plain chat for the day's work. Chats on the left with search, the answer full width. */
   .sidebar { display: none; }
   /* The question box sits on top, across the whole row; everything else is under it. */
-  .command textarea { order: -2; flex: 1 1 100%; min-height: 54px; max-height: 40vh; resize: none; background: rgba(20, 10, 2, 0.8);
+  .command textarea { order: -2; flex: 1 1 100%; min-width: 0; min-height: 54px; max-height: 40vh; resize: none; background: rgba(20, 10, 2, 0.8);
     border: 1px solid var(--line); color: var(--amber-hot); font-family: var(--ui); font-size: 20px; line-height: 1.35;
     padding: 13px 18px; outline: none; letter-spacing: 0.03em; unicode-bidi: plaintext; overflow-y: auto; }
   .command textarea:focus { border-color: var(--amber); box-shadow: 0 0 18px rgba(255, 173, 59, 0.25) inset; }
