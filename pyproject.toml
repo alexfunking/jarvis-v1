@@ -19,6 +19,7 @@ dependencies = [
   "markdown-it-py>=4.3.0",
   "playwright>=1.65.3",
   "faster-whisper>=1.2.1",
+  "cryptography>=50.0.2",
 ]
 
 [project.scripts]

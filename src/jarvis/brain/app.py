@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from jarvis.brain import app_update as app_update_mod
 from jarvis.brain import power as power_mod
+from jarvis.brain import push as push_mod
 from jarvis.brain import vault_sync as vault_sync_mod
 from jarvis.brain import autopilot as autopilot_mod
 from jarvis.brain.secret_intake import SecretInbox
@@ -199,6 +200,7 @@ def live_status(
     sync_client: sync.SyncClient | None = None,
     vault_syncer: vault_sync_mod.VaultSync | None = None,
     keeper: power_mod.AwakeWhileBusy | None = None,
+    pusher: push_mod.Pusher | None = None,
     usage: Callable[[], dict[str, object] | None] | None = None,
     gemini_quota: Callable[[], list[QuotaBucket]] | None = None,
 ) -> StatusSource:
@@ -226,6 +228,7 @@ def live_status(
                 *sync_checks(),
                 *([vault_sync_mod.vault_sync_check(vault_syncer.last)] if vault_syncer is not None else []),
                 *([status.Check("Stays awake while working", True, keeper.state())] if keeper is not None else []),
+                *([status.Check("Push to phone", *pusher.describe())] if pusher is not None else []),
             ],
             last_run=status.last_daily_run(log),
             open_jobs=_open_jobs(settings.jobfinder_dir),
@@ -328,6 +331,12 @@ class QuestionAsk(BaseModel):
     context: str = Field(default="", max_length=2000)
 
 
+class PushRegister(BaseModel):
+    """The phone's Firebase token, from the app (so this computer can ping it; see push.py)."""
+    token: str = Field(min_length=20, max_length=4096)
+    name: str = Field(default="", max_length=60)
+
+
 class AutopilotSetting(BaseModel):
     on: bool
 
@@ -411,6 +420,7 @@ def create_app(
     update_peer_state: Callable[[], dict[str, object] | None] | None = None,
     app_dir: Path | None = None,
     vault_syncer: vault_sync_mod.VaultSync | None = None,
+    pusher: push_mod.Pusher | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -576,6 +586,27 @@ def create_app(
             raise HTTPException(status_code=404, detail="no app build is published on this computer")
         return FileResponse(path, media_type="application/vnd.android.package-archive", filename="jarvis.apk",
                             headers={"Cache-Control": "no-store"})
+
+    # Push to the phone (push.py): the app registers its Firebase token here, and this computer pings it when a
+    # request starts or stops waiting, so the widget changes at once.
+    @app.post("/api/push/register", dependencies=[Depends(require_token)])
+    def push_register(request: PushRegister) -> dict[str, object]:
+        if pusher is None:
+            raise HTTPException(status_code=404, detail="push is not available on this computer")
+        pusher.devices.add(request.token, request.name, time.time())
+        return {"registered": True, "ready": pusher.account is not None}
+
+    @app.get("/api/push", dependencies=[Depends(require_token)])
+    def push_state() -> dict[str, object]:
+        if pusher is None:
+            return {"available": False}
+        return {"available": True, "ready": pusher.account is not None, "phones": len(pusher.devices.tokens())}
+
+    @app.post("/api/push/test", dependencies=[Depends(require_token)])
+    def push_test() -> dict[str, object]:
+        if pusher is None:
+            raise HTTPException(status_code=404, detail="push is not available on this computer")
+        return {"sent": pusher.send_now()}
 
     # The vault shared by both computers (vault_sync.py): the last round, and one right now.
     @app.get("/api/vault/sync", dependencies=[Depends(require_token)])
@@ -1170,6 +1201,11 @@ def main() -> int:
             busy=lambda: bool(queue.running()) or (approval_store is not None and bool(approval_store.pending())),
             awake=power_mod.default_awake())
         threading.Thread(target=keeper.forever, daemon=True).start()
+    # The phone is pinged the moment a request starts or stops waiting (push.py); quiet until Firebase is set up.
+    pusher = None
+    if approval_store is not None and not settings.backup and not settings.beta:
+        pusher = push_mod.build(settings.data_dir)
+        approval_store.subscribe(pusher.notify)
 
     def listen() -> bool:
         """This computer reads Telegram: the desktop always, the laptop while the desktop is unreachable."""
@@ -1247,7 +1283,7 @@ def main() -> int:
         threading.Thread(target=channel.run_forever, daemon=True).start()
     app = create_app(
         settings.token,
-        live_status(settings, queue, daily, sync_client, vault_syncer, keeper,
+        live_status(settings, queue, daily, sync_client, vault_syncer, keeper, pusher,
                     usage=UsageMemory(settings.data_dir / "claude-usage.json", lambda: agent.rate_limit),
                     gemini_quota=(gemini_mod.UsageReader(gemini_mod.find_agy()).get if gemini_hear is not None else None)),
         (lambda: []) if settings.backup else lambda: inbox.job_matches(settings.jobfinder_dir),
@@ -1261,6 +1297,7 @@ def main() -> int:
         update_peer_state=(lambda: sync_client.peer_update_state()) if sync_client is not None else None,
         app_dir=settings.data_dir / "app",
         vault_syncer=vault_syncer,
+        pusher=pusher,
         daily=daily,
         approval_store=approval_store,
         approval_secret=approval_secret,
