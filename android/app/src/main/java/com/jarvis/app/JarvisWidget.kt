@@ -48,6 +48,38 @@ class JarvisWidget : AppWidgetProvider() {
             render(context, cached(context), loading = true)  // the tap answers at once; the numbers follow
             fetchWhileAwake(context)
         }
+        if (intent.action == ACTION_DECIDE) decideFromWidget(context, intent)
+    }
+
+    /** A request answered from the home screen: it leaves the widget at once, the answer travels, then a refresh. */
+    private fun decideFromWidget(context: Context, intent: Intent) {
+        val id = intent.getStringExtra("id") ?: return
+        val approve = intent.getBooleanExtra("approve", false)
+        val answer = intent.getStringExtra("answer").orEmpty()
+        val app = context.applicationContext
+        val before = cached(app)
+        if (before != null) {
+            val left = before.requests.filter { it.id != id }
+            val shown = before.copy(requests = left, waiting = left.size, items = before.items.drop(1))
+            saveState(app, shown)
+            render(app, shown)
+        }
+        val pending = goAsync()
+        Thread {
+            try {
+                val sent = JarvisApi.decide(app, before?.address.orEmpty(), id, approve, answer)
+                if (!sent) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(
+                            app, "Could not reach the computer. The request is still waiting.", android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                updateNow(app)  // the truth: a request that did not go through comes back
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 
     /**
@@ -68,6 +100,7 @@ class JarvisWidget : AppWidgetProvider() {
 
     companion object {
         const val ACTION_REFRESH = "com.jarvis.app.REFRESH"
+        const val ACTION_DECIDE = "com.jarvis.app.DECIDE"
         private const val PERIODIC = "jarvis-widget-periodic"
         private const val NOW = "jarvis-widget-now"
         private const val LARGE_FROM_DP = 170
@@ -115,6 +148,9 @@ class JarvisWidget : AppWidgetProvider() {
         }
 
         private fun views(context: Context, state: WidgetState?, loading: Boolean, large: Boolean): RemoteViews {
+            val first = state ?: WidgetState()
+            // Something waits for the user: everything under the logo becomes the request and its buttons.
+            if (first.online && first.signedIn && first.requests.isNotEmpty()) return requestViews(context, first, large)
             val v = RemoteViews(context.packageName, if (large) R.layout.widget_jarvis_large else R.layout.widget_jarvis)
             val colors = Colors(context)
             val open = PendingIntent.getActivity(
@@ -193,6 +229,92 @@ class JarvisWidget : AppWidgetProvider() {
             return v
         }
 
+        private class Choice(val label: String, val style: Int, val intent: PendingIntent)
+
+        private const val PRIMARY = 0
+        private const val NEUTRAL = 1
+        private const val DANGER = 2
+        private const val MUTED = 3
+
+        /** The request on top, its answers as buttons. Approvals and questions are answered right here. */
+        private fun requestViews(context: Context, s: WidgetState, large: Boolean): RemoteViews {
+            val v = RemoteViews(context.packageName, if (large) R.layout.widget_request_large else R.layout.widget_request)
+            val colors = Colors(context)
+            val request = s.requests.first()
+            v.setOnClickPendingIntent(android.R.id.background, action(context, MainActivity.ACTION_CHATS))
+            v.setOnClickPendingIntent(R.id.mark, action(context, MainActivity.ACTION_TALK))
+            val choices = choicesFor(context, request)
+            val slots = listOf(R.id.btn1, R.id.btn2, R.id.btn3, R.id.btn4)
+            val shown = if (large) choices.take(4) else choices.take(2)
+            slots.forEachIndexed { i, id ->
+                val choice = shown.getOrNull(i)
+                if (choice == null) {
+                    if (large || i >= 2) v.setViewVisibility(id, android.view.View.GONE)
+                    return@forEachIndexed
+                }
+                v.setViewVisibility(id, android.view.View.VISIBLE)
+                v.setTextViewText(id, choice.label)
+                v.setOnClickPendingIntent(id, choice.intent)
+                when (choice.style) {
+                    PRIMARY -> { v.setInt(id, "setBackgroundResource", R.drawable.btn_primary_bg); v.setTextColor(id, colors.dark) }
+                    DANGER -> { v.setInt(id, "setBackgroundResource", R.drawable.btn_danger_bg); v.setTextColor(id, colors.warn) }
+                    MUTED -> { v.setInt(id, "setBackgroundResource", R.drawable.action_bg); v.setTextColor(id, colors.muted) }
+                    else -> { v.setInt(id, "setBackgroundResource", R.drawable.action_bg); v.setTextColor(id, colors.amber) }
+                }
+            }
+            v.setTextViewText(R.id.req_summary, request.summary)
+            if (large) {
+                v.setViewVisibility(R.id.row2, if (shown.size > 2) android.view.View.VISIBLE else android.view.View.GONE)
+                val position = if (s.requests.size > 1) " · 1 OF ${s.requests.size}" else ""
+                v.setTextViewText(R.id.req_label, (if (request.kind == "question") "JARVIS ASKS" else "NEEDS YOUR APPROVAL") + position)
+                v.setTextViewText(R.id.req_detail, request.detail)
+                v.setViewVisibility(R.id.req_detail, if (request.detail.isNotEmpty()) android.view.View.VISIBLE else android.view.View.GONE)
+                val more = when {
+                    s.requests.size > 1 -> "${s.requests.size - 1} more waiting after this one"
+                    choices.size > shown.size -> "More choices in the app"
+                    else -> ""
+                }
+                v.setTextViewText(R.id.req_more, more)
+                v.setTextViewText(R.id.status, "ONLINE · ${s.computer}")
+                v.setTextColor(R.id.status, colors.amber)
+                v.setImageViewResource(R.id.dot, R.drawable.dot_online)
+                if (s.update.isNotEmpty()) {
+                    v.setTextViewText(R.id.badge, "UPDATE ${s.update}")
+                    v.setViewVisibility(R.id.badge, android.view.View.VISIBLE)
+                }
+            }
+            return v
+        }
+
+        /** What the user can answer: approve or decline a change, or pick an option, or leave it to Jarvis. */
+        private fun choicesFor(context: Context, request: Request): List<Choice> {
+            if (request.kind == "question") {
+                val options = request.options.take(3).mapIndexed { i, option ->
+                    val declines = option.trim().lowercase().startsWith("no")
+                    Choice(shortLabel(option), if (declines) DANGER else if (i == 0) PRIMARY else NEUTRAL,
+                        decideIntent(context, request, true, option, i))
+                }
+                return options + Choice("YOUR CALL", MUTED, decideIntent(context, request, false, "", 9))
+            }
+            val decline = Choice("DECLINE", DANGER, decideIntent(context, request, false, "", 1))
+            // Enabling one of Jarvis's own tool servers needs its code read: only the app shows that.
+            val approve = if (request.needsReview) Choice("REVIEW IN APP", PRIMARY, action(context, MainActivity.ACTION_CHATS))
+            else Choice("APPROVE", PRIMARY, decideIntent(context, request, true, "", 0))
+            return listOf(approve, decline)
+        }
+
+        private fun shortLabel(option: String): String =
+            option.replace(Regex("\\s*\\(recommended\\)", RegexOption.IGNORE_CASE), "").trim().uppercase().take(26)
+
+        private fun decideIntent(context: Context, request: Request, approve: Boolean, answer: String, index: Int): PendingIntent =
+            PendingIntent.getBroadcast(
+                context, (request.id + index).hashCode(),
+                Intent(context, JarvisWidget::class.java).setAction(ACTION_DECIDE)
+                    .setData(android.net.Uri.parse("jarvis://decide/${request.id}/$index"))
+                    .putExtra("id", request.id).putExtra("approve", approve).putExtra("answer", answer),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
         /** Opens the app and does one thing there; the data URI keeps the three intents distinct. */
         private fun action(context: Context, name: String): PendingIntent = PendingIntent.getActivity(
             context, name.hashCode(),
@@ -217,5 +339,6 @@ class JarvisWidget : AppWidgetProvider() {
         val muted = context.getColor(R.color.jv_muted)
         val text = context.getColor(R.color.jv_text)
         val warn = context.getColor(R.color.jv_warn)
+        val dark = context.getColor(R.color.jv_bg)
     }
 }
