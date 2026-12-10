@@ -42,6 +42,8 @@ def test_the_status_file_is_read_and_a_bad_one_is_none(tmp_path: Path) -> None:
     assert sync.read_update_status(path) == {"state": "failed", "detail": "tests"}
     path.write_text("not json", encoding="utf-8")
     assert sync.read_update_status(path)["state"] == "none"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"state": "updated"}).encode())  # as PowerShell 5 writes it
+    assert sync.read_update_status(path) == {"state": "updated"}
 
 
 def test_the_app_asks_the_other_computer_and_shows_its_state() -> None:

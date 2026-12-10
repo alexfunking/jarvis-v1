@@ -172,7 +172,7 @@ def start_update_task() -> bool:
 def read_update_status(path: Path) -> dict[str, object]:
     """The last update's outcome (state, detail, from, to, at): no output, nothing secret."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))  # PowerShell 5 writes a byte-order mark
     except (OSError, ValueError):
         return {"state": "none", "detail": "no update has run here yet"}
     return data if isinstance(data, dict) else {"state": "none", "detail": "no update has run here yet"}

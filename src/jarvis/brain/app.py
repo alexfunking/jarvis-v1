@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from jarvis.brain import app_update as app_update_mod
 from jarvis.brain import autopilot as autopilot_mod
 from jarvis.brain.secret_intake import SecretInbox
 from jarvis.brain import (approvals, brief, inbox, limits, mcps, skills, status, sync, tasks, team, updater, uploads,
@@ -402,6 +403,7 @@ def create_app(
     beta: bool = False,
     update_peer: Callable[[], dict[str, object] | None] | None = None,
     update_peer_state: Callable[[], dict[str, object] | None] | None = None,
+    app_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Jarvis Brain", docs_url=None, redoc_url=None, openapi_url=None)
     if cors_origins:
@@ -553,6 +555,20 @@ def create_app(
         if ears is None:
             return {"available": False, "on": False, "state": "off", "events": [], "seq": 0}
         return {"available": True, **ears.poll(since, wait)}
+
+    # The Android app updates itself from here (app_update.py): the newest published build and its file.
+    @app.get("/api/app/version", dependencies=[Depends(require_token)])
+    def app_version() -> dict[str, object]:
+        found = app_update_mod.release(app_dir) if app_dir is not None else None
+        return {"available": found is not None, **(found or {})}
+
+    @app.get("/api/app/apk", dependencies=[Depends(require_token)])
+    def app_apk() -> FileResponse:
+        path = app_update_mod.apk_path(app_dir) if app_dir is not None else None
+        if path is None:
+            raise HTTPException(status_code=404, detail="no app build is published on this computer")
+        return FileResponse(path, media_type="application/vnd.android.package-archive", filename="jarvis.apk",
+                            headers={"Cache-Control": "no-store"})
 
     @app.post("/api/peer/update", dependencies=[Depends(require_token)])
     def ask_peer_update() -> dict[str, object]:
@@ -1210,6 +1226,7 @@ def main() -> int:
         sync_on=settings.sync,
         update_peer=(lambda: sync_client.request_update()) if sync_client is not None else None,
         update_peer_state=(lambda: sync_client.peer_update_state()) if sync_client is not None else None,
+        app_dir=settings.data_dir / "app",
         daily=daily,
         approval_store=approval_store,
         approval_secret=approval_secret,
