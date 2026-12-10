@@ -6,8 +6,20 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from jarvis.brain import vault_sync
 from jarvis.brain.vault_sync import VaultSync
+
+
+@pytest.fixture(autouse=True)
+def no_git_settings_of_this_computer(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same on every computer: no global or system git config (no identity, no autocrlf). The desktop had no
+    global identity, and the sync's merge failed there while it passed on the laptop."""
+    empty = tmp_path_factory.mktemp("gitconfig") / "empty"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 def git(cwd: Path, *args: str) -> str:

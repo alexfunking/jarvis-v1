@@ -115,7 +115,8 @@ class VaultSync:
         pulled = 0
         conflicts: tuple[str, ...] = ()
         if behind:
-            merged = self._git("merge", "--no-edit", "@{u}")
+            # The merge commit needs a name and email too: a computer without a global git identity refused it.
+            merged = self._identity("merge", "--no-edit", "@{u}")
             if merged.code != 0:
                 resolved = self._resolve_conflicts()
                 if resolved is None or self._identity("commit", "--no-edit", "-q").code != 0:
