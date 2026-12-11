@@ -323,3 +323,35 @@ def test_ollama_answers_with_the_first_model_it_has() -> None:
     assert chat.chat("hi", []).ok and sent[0]["model"] == "gemma4:latest"
     assert not OllamaChat("qwen4:35b", get=lambda url, timeout: tags).available()
     assert OllamaChat("", get=lambda url, timeout: tags).choices == ("gemma4:latest",)
+
+
+def test_vault_sync_all_runs_here_on_the_peer_and_here_again(monkeypatch) -> None:
+    from jarvis.brain import app as app_mod
+    from jarvis.brain.vault_sync import VaultSyncResult
+
+    class FakeSyncer:
+        def __init__(self) -> None:
+            self.rounds = 0
+            self.last = None
+
+        def sync(self) -> VaultSyncResult:
+            self.rounds += 1
+            return VaultSyncResult("nothing" if self.rounds == 1 else "synced", pulled=self.rounds - 1)
+
+    calls = []
+    monkeypatch.setattr(app_mod, "peer_vault_sync",
+                        lambda url, token: calls.append((url, token)) or {"state": "synced", "pushed": 1})
+    syncer = FakeSyncer()
+
+    def make(peer: str) -> TestClient:
+        return TestClient(create_app(
+            TOKEN, lambda: status.Status([], None, None), lambda: [], lambda key, name: False,
+            tasks.TaskQueue(EchoAgent(), ConversationStore()), vault_syncer=syncer, peer_ui_url=peer))
+
+    body = make("http://100.82.64.30:8700").post("/api/vault/sync/all", headers=AUTH).json()
+    assert calls == [("http://100.82.64.30:8700", TOKEN)]
+    assert body["peer_set_up"] and body["here"]["state"] == "nothing"
+    assert body["peer"]["pushed"] == 1 and body["after"]["pulled"] == 1
+    alone = make("").post("/api/vault/sync/all", headers=AUTH).json()
+    assert alone["peer_set_up"] is False and alone["peer"] is None
+    assert len(calls) == 1
