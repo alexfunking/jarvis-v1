@@ -390,6 +390,17 @@ class PairClaim(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
+def peer_ui_url(peer_url: str, port: int) -> str:
+    """The other computer's Brain page address: its sync address with this Brain's port ("" when there is none)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(peer_url)
+    if not parts.scheme or not parts.hostname:
+        return ""
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{parts.scheme}://{host}:{port}"
+
+
 def create_app(
     token: str,
     status_source: StatusSource,
@@ -400,6 +411,8 @@ def create_app(
     primary_url: str = "",
     cors_origins: Sequence[str] = (),
     sync_on: bool = False,
+    computer: str = "desktop",
+    peer_ui_url: str = "",
     daily: brief.DailyBrief | None = None,
     approval_store: approvals.ApprovalStore | None = None,
     approval_secret: str = "",
@@ -474,7 +487,9 @@ def create_app(
     @app.get("/api/role", dependencies=[Depends(require_token)])
     def get_role() -> dict[str, object]:
         # With sync on, chats reach the other computer by sync, so the page does not move them itself.
-        return {"role": role, "primary": primary_url, "sync": sync_on, "beta": beta}
+        # `computer` is the one this Brain runs on; `peer_ui` is the other computer's Brain, which the HUD can pin.
+        return {"role": role, "primary": primary_url, "sync": sync_on, "beta": beta,
+                "computer": computer, "peer_ui": peer_ui_url}
 
     brief_lock = threading.Lock()
 
@@ -1297,6 +1312,8 @@ def main() -> int:
         primary_url=settings.primary_url,
         cors_origins=settings.cors_origins,
         sync_on=settings.sync,
+        computer=settings.origin,
+        peer_ui_url=peer_ui_url(settings.peer_url, settings.port) if settings.sync else "",
         update_peer=(lambda: sync_client.request_update()) if sync_client is not None else None,
         update_peer_state=(lambda: sync_client.peer_update_state()) if sync_client is not None else None,
         app_dir=settings.data_dir / "app",

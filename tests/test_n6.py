@@ -162,7 +162,8 @@ def _app(role: str = "desktop", queue: tasks.TaskQueue | None = None) -> TestCli
 def test_role_and_cors() -> None:
     client = _app()
     assert client.get("/api/role").status_code == 401
-    assert client.get("/api/role", headers=AUTH).json() == {"role": "desktop", "primary": "", "sync": False, "beta": False}
+    assert client.get("/api/role", headers=AUTH).json() == {
+        "role": "desktop", "primary": "", "sync": False, "beta": False, "computer": "desktop", "peer_ui": ""}
     preflight = {"Origin": "http://127.0.0.1:8700", "Access-Control-Request-Method": "POST",
                  "Access-Control-Request-Headers": "authorization,content-type"}
     allowed = client.options("/api/tasks", headers=preflight)
@@ -172,7 +173,26 @@ def test_role_and_cors() -> None:
     # CORS does not open the data: a cross-origin call without the token is still refused.
     assert client.get("/api/status", headers={"Origin": "http://127.0.0.1:8700"}).status_code == 401
     assert _app("backup").get("/api/role", headers=AUTH).json() == {
-        "role": "backup", "primary": "http://100.1.2.3:8700", "sync": False, "beta": False}
+        "role": "backup", "primary": "http://100.1.2.3:8700", "sync": False, "beta": False,
+        "computer": "desktop", "peer_ui": ""}
+
+
+def test_peer_ui_url_is_the_other_computers_brain_page() -> None:
+    from jarvis.brain.app import peer_ui_url
+
+    assert peer_ui_url("http://100.82.64.30:8710", 8700) == "http://100.82.64.30:8700"
+    assert peer_ui_url("http://[fd7a::1]:8710", 8700) == "http://[fd7a::1]:8700"
+    assert peer_ui_url("", 8700) == ""
+    assert peer_ui_url("not a url", 8700) == ""
+
+
+def test_role_reports_this_computer_and_the_other_one() -> None:
+    client = TestClient(create_app(
+        TOKEN, lambda: status.Status([], None, None), lambda: [], lambda key, name: False,
+        tasks.TaskQueue(EchoAgent(), ConversationStore()),
+        sync_on=True, computer="laptop", peer_ui_url="http://100.84.238.110:8700"))
+    body = client.get("/api/role", headers=AUTH).json()
+    assert body["computer"] == "laptop" and body["peer_ui"] == "http://100.84.238.110:8700"
 
 
 def test_backup_chats_are_imported_and_reviewed_for_memory() -> None:

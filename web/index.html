@@ -73,6 +73,8 @@
   .node { font-family: var(--mono); font-size: 13px; padding: 4px 10px; border: 1px solid var(--line);
           color: var(--amber-dim); text-transform: uppercase; }
   .node:empty { display: none; }
+  .node.pick { cursor: pointer; }
+  .node.pinned { color: var(--bg); background: var(--amber); }
   .node.backup { color: var(--bg); background: var(--amber-dim); }
 
   /* Side panels */
@@ -804,6 +806,10 @@
   // Which Brain answers. The page served by the backup on the laptop tries the desktop first ("primary")
   // and uses its own server ("") while the desktop does not answer.
   let role = null, primary = "", base = "", syncing = false, synced = false;
+  // The computer this page's Brain runs on, the other computer's Brain, and the computer the user pinned
+  // ("desktop" or "laptop", "" = automatic): a pinned request, and every change it makes, stays on that computer.
+  let own = "", peerUi = "", pin = "";
+  try { pin = ["desktop", "laptop"].includes(localStorage.getItem("jarvis.computer")) ? localStorage.getItem("jarvis.computer") : ""; } catch {}
 
   async function api(path, body, method, at) {
     const target = at === undefined ? base : at;
@@ -2314,9 +2320,17 @@
   const preferDesktop = () => Boolean(primary);  // the backup, or a full copy told to hand work to the desktop
   function setNode() {
     const node = document.getElementById("node");
-    node.textContent = !preferDesktop() ? "" : base ? "DESKTOP" : role === "backup" ? "BACKUP · LAPTOP" : "LOCAL · LAPTOP";
-    node.classList.toggle("backup", onBackup());
-    node.title = onBackup() ? "The desktop is off: Claude only, no inbox, memory read-only" : "Which Brain answers";
+    const pinned = Boolean(pin && peerUi);
+    const at = base ? (own === "desktop" ? "laptop" : "desktop") : own;  // the computer that answers
+    node.textContent = pinned ? at.toUpperCase() + " · FIXED"
+      : !preferDesktop() ? (peerUi ? own.toUpperCase() : "")
+      : base ? "DESKTOP" : role === "backup" ? "BACKUP · LAPTOP" : "LOCAL · LAPTOP";
+    node.classList.toggle("backup", onBackup() && !pinned);
+    node.classList.toggle("pinned", pinned);
+    node.classList.toggle("pick", Boolean(peerUi));
+    node.title = pinned ? "Work stays on this computer. Click to change it."
+      : peerUi ? "Which computer answers. Click to fix it to the desktop or the laptop."
+      : onBackup() ? "The desktop is off: Claude only, no inbox, memory read-only" : "Which Brain answers";
   }
 
   async function desktopAnswers() {
@@ -2337,7 +2351,7 @@
   async function pickNode() {
     if (role === null) {
       try {
-        const r = await api("/api/role", undefined, undefined, ""); role = r.role; primary = r.primary || ""; synced = Boolean(r.sync);
+        const r = await api("/api/role", undefined, undefined, ""); role = r.role; primary = r.primary || ""; synced = Boolean(r.sync); own = r.computer || ""; peerUi = r.peer_ui || "";
         if (r.beta) {  // the test copy: say so everywhere, so it is never mistaken for the real Jarvis
           document.title = "Jarvis · BETA";
           betaButton.hidden = true;  // the test copy has no test copy of its own
@@ -2347,23 +2361,48 @@
       }
       catch (err) { if (err.message === "unauthorized") return; role = "desktop"; }
     }
-    if (!preferDesktop()) { setNode(); return; }
     if (pending) return;  // never switch under a running request
+    if (pin && peerUi) {  // fixed to one computer: its Brain, or this one when it is that computer
+      const before = base;
+      base = pin === own ? "" : peerUi;
+      setNode();
+      if (before !== base && greeted) switchedChat("Jarvis now works on the " + pin + ".");
+      return;
+    }
+    if (!preferDesktop()) {
+      const before = base;
+      base = "";
+      setNode();
+      if (before !== base && greeted) switchedChat("Jarvis is back on automatic: it answers from this computer.");
+      return;
+    }
     const before = base;
     base = await desktopAnswers() ? primary : "";
     setNode();
     if (base && !synced && role === "backup") await moveBackupChats();  // with sync on, sync carries the chats
     if (before !== base && greeted) {
-      say("ai", base ? "The desktop is back; Jarvis answers from it again."
+      switchedChat(base ? "The desktop is back; Jarvis answers from it again."
                      : role === "backup"
                        ? "The desktop is off, so the backup on this laptop answers: Claude only, no inbox, and memory is saved when the desktop is back."
                        : "The desktop isn't answering, so this laptop answers from its own copy; chats sync when the desktop is back.");
-      rememberChat("");
-      log.replaceChildren();
-      window.jarvisChat(false);
-      refresh(); loadChats().catch(() => {});
     }
   }
+
+  // Chats live on the Brain that answered them, so a change of computer starts from a clean view.
+  function switchedChat(text) {
+    say("ai", text);
+    rememberChat("");
+    log.replaceChildren();
+    window.jarvisChat(false);
+    refresh(); loadChats().catch(() => {});
+  }
+
+  document.getElementById("node").addEventListener("click", () => {
+    if (!peerUi) return;
+    pin = pin === "" ? "desktop" : pin === "desktop" ? "laptop" : "";
+    try { if (pin) localStorage.setItem("jarvis.computer", pin); else localStorage.removeItem("jarvis.computer"); } catch {}
+    chooseNode();
+  });
 
   // Chats held on the backup move to the desktop, which reviews them for memory.
   async function moveBackupChats() {
@@ -2421,7 +2460,7 @@
   if (!getToken()) gate.classList.add("open");
   else start();
   setInterval(() => { if (getToken()) refresh(); }, 60000);
-  setInterval(() => { if (getToken() && preferDesktop()) chooseNode(); }, 30000);
+  setInterval(() => { if (getToken() && (preferDesktop() || pin)) chooseNode(); }, 30000);
 })();
 </script>
 </body>
