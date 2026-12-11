@@ -13,7 +13,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.Gravity
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -40,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private var pendingMic: PermissionRequest? = null
     private var current: String? = null
+    private var signingOut: String? = null  // a computer whose sign-in is removed when its page has loaded
     private var offered = 0L  // the version code already offered in this run
     private var pageReady = false
     private var pendingAction: String? = null  // TALK, TYPE or CHATS from the widget, run once the page is up
@@ -85,6 +90,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                val leaving = signingOut
+                if (leaving != null && Uri.parse(url).host.equals(Uri.parse(leaving).host, ignoreCase = true)) {
+                    signingOut = null
+                    // Remove the page's own copy of the sign-in, then reload: the computer shows its sign-in screen.
+                    web.evaluateJavascript("(function(){try{localStorage.removeItem('jarvis-token')}catch(e){}})()") { web.reload() }
+                    return
+                }
                 saveToken()
                 pageReady = true
                 web.postDelayed({ runPending() }, 900)  // the page's own script sets up its buttons first
@@ -113,7 +125,65 @@ class MainActivity : AppCompatActivity() {
             }
         })
         pendingAction = intent.getStringExtra(EXTRA_ACTION)
+        val density = resources.displayMetrics.density
+        val computers = TextView(this).apply {
+            text = "COMPUTERS"
+            textSize = 10f
+            setTextColor(0xFFCFA65A.toInt())
+            setBackgroundResource(R.drawable.action_bg)
+            setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
+            setOnClickListener { askComputers() }
+        }
+        addContentView(computers, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = (36 * density).toInt()
+            marginEnd = (8 * density).toInt()
+        })
         connect()
+    }
+
+    private fun hostOf(address: String) = Uri.parse(address).host.orEmpty()
+
+    private fun signedIn(address: String) = TokenStore.load(this, hostOf(address)) != null
+
+    /** The computers, each shown as signed in or not: open one to sign this phone in to it, or sign out of one. */
+    private fun askComputers() {
+        val list = addresses
+        val labels = list.map { Addresses.name(it) + if (signedIn(it)) "  ·  signed in" else "  ·  not signed in" }
+        AlertDialog.Builder(this)
+            .setTitle("Computers")
+            .setMessage("Open a computer that is not signed in to get its sign-in screen: on a computer that is signed in, PAIR makes the code.")
+            .setItems(labels.toTypedArray()) { _, which -> openComputer(list[which]) }
+            .setNeutralButton("Sign out…") { _, _ -> askSignOut() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    /** Opens one computer's page directly, so its own sign-in can be entered there. */
+    private fun openComputer(address: String) {
+        current = address
+        web.loadUrl(address)
+    }
+
+    private fun askSignOut() {
+        val paired = addresses.filter { signedIn(it) }
+        if (paired.isEmpty()) {
+            Toast.makeText(this, "This phone is not signed in to any computer.", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Sign out of which computer?")
+            .setMessage("This phone forgets that computer's sign-in. Pair it again with a code to use it.")
+            .setItems(paired.map { Addresses.name(it) }.toTypedArray()) { _, which -> signOut(paired[which]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun signOut(address: String) {
+        TokenStore.forget(this, hostOf(address))
+        JarvisWidget.refresh(this)
+        signingOut = address
+        openComputer(address)  // its page clears the sign-in it keeps, then shows the sign-in screen
     }
 
     /** What the widget asked for, done in the page: start the mic, a new chat with the keyboard, or the chats. */
