@@ -1,6 +1,7 @@
 """Artifacts: pages Jarvis makes for the user and for himself, shown in the HUD.
 
-An artifact is one self-contained file in `data/artifacts` on the desktop: an HTML page (a report, a table,
+An artifact is one self-contained file in the vault folder `02_Projects/Jarvis/Artifacts` (synced between the
+computers by the vault's git sync; `data/artifacts` only when there is no vault): an HTML page (a report, a table,
 a chart, a small tool), an SVG drawing or a Markdown document. Jarvis writes and updates them there without
 an approval (an allow rule for that folder only), and the HUD lists them and opens one in a sandboxed frame
 that has no access to the page, so a script in an artifact never sees the user's token.
@@ -19,6 +20,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Final
@@ -151,6 +153,39 @@ def allow_rule(folder: Path, tool: str = "Edit") -> str:
     match = re.match(r"^([A-Za-z]):/(.*)$", posix)
     path = f"/{match[1].lower()}/{match[2]}" if match else posix
     return f"{tool}(/{path}/**)"
+
+
+VAULT_FOLDER: Final = Path("02_Projects") / "Jarvis" / "Artifacts"  # where the shared artifacts live in the vault
+MOVED_MARKER: Final = ".moved-to-vault"
+
+
+def shared_folder(vault: Path | None, local: Path) -> Path:
+    """The artifacts folder: inside the vault, so the vault's git sync carries it to the other computer; the
+    computer's own `data/artifacts` only when it has no vault."""
+    return vault / VAULT_FOLDER if vault is not None else local
+
+
+def migrate(old: Path, new: Path, origin: str) -> list[str]:
+    """Copy a computer's old private artifacts into the shared folder, once (a marker file in `old`), and never
+    overwrite: a file already there with other content comes across as `<name>-<origin>.<ext>`. Nothing is deleted
+    from `old`. Returns the names copied."""
+    marker = old / MOVED_MARKER
+    if not old.is_dir() or marker.exists() or old.resolve() == new.resolve():
+        return []
+    new.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for path in sorted(_files(old)):
+        target = new / path.name
+        if target.exists():
+            if target.read_bytes() == path.read_bytes():
+                continue
+            target = new / f"{path.stem}-{origin}{path.suffix}"
+            if target.exists() or not NAME_RE.match(target.name):
+                continue
+        shutil.copy2(path, target)
+        copied.append(target.name)
+    marker.write_text(f"copied to {new} ({len(copied)} file(s)); this folder is no longer used\n", encoding="utf-8")
+    return copied
 
 
 def _title(path: Path, text: str) -> str:

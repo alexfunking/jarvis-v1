@@ -1042,6 +1042,7 @@ def _task_queue(settings: Settings, approval_secret: str = "",
     artifacts_dir = artifact_folder(settings)
     if artifacts_dir is not None:
         artifacts_dir.mkdir(parents=True, exist_ok=True)
+        artifact_store.migrate(settings.data_dir / "artifacts", artifacts_dir, settings.origin)  # once, never deletes
     agent = tasks.ClaudeCode(
         workdir=vault or projects,
         extra_dirs=(projects, chats, data / "uploads") if vault else (chats, data / "uploads"),
@@ -1087,8 +1088,8 @@ def _task_queue(settings: Settings, approval_secret: str = "",
 
 
 def artifact_folder(settings: Settings) -> Path | None:
-    """Artifacts are made on the desktop only; the backup writes nothing."""
-    return None if settings.backup else settings.data_dir / "artifacts"
+    """Artifacts live in the vault, so both computers share them through the vault sync; the backup writes nothing."""
+    return None if settings.backup else artifact_store.shared_folder(settings.vault_dir, settings.data_dir / "artifacts")
 
 
 def _daily_brief(settings: Settings, queue: tasks.TaskQueue, agent: brief.Completer) -> brief.DailyBrief | None:

@@ -67,7 +67,8 @@ class JarvisWidget : AppWidgetProvider() {
         val pending = goAsync()
         Thread {
             try {
-                val sent = JarvisApi.decide(app, before?.address.orEmpty(), id, approve, answer)
+                val holder = before?.requests?.firstOrNull { it.id == id }?.address?.ifEmpty { null } ?: before?.address.orEmpty()
+                val sent = JarvisApi.decide(app, holder, id, approve, answer)
                 if (!sent) {
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
                         android.widget.Toast.makeText(

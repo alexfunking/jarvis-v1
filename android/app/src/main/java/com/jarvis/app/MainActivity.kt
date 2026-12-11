@@ -56,9 +56,9 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs get() = getSharedPreferences("jarvis", MODE_PRIVATE)
 
-    /** In order of preference: the laptop, then the desktop. One address per line in the settings. */
+    /** In order of preference: the desktop (the main computer), then the laptop. One address per line in the settings. */
     private val addresses: List<String>
-        get() = parse(prefs.getString("addresses", null) ?: DEFAULT_ADDRESSES.joinToString(LINE))
+        get() = Addresses.list(this)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -270,7 +270,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Jarvis computers")
-            .setMessage(error ?: "One HTTPS address per line: the laptop first, then the desktop.")
+            .setMessage(error ?: "One HTTPS address per line: the first that answers is used (the desktop first, then the laptop).")
             .setView(field)
             .setPositiveButton("Save") { _, _ ->
                 val lines = parse(field.text.toString())
@@ -317,8 +317,10 @@ class MainActivity : AppCompatActivity() {
         const val ACTION_CHATS = "chats"
         private const val LINE = "\n"
         val DEFAULT_ADDRESSES = listOf(
-            "https://alex-computer.tail275e68.ts.net",  // the laptop
-            "https://desktop-1ebp0hu.tail275e68.ts.net",  // the desktop
+            "https://desktop-1ebp0hu.tail275e68.ts.net",  // the desktop: the main computer, used whenever it is on
+            "https://alex-computer.tail275e68.ts.net",  // the laptop: answers when the desktop is off
         )
+        /** The order before 0.7.0 (laptop first): a saved list equal to it is read as the default. */
+        val OLD_DEFAULT_ADDRESSES = DEFAULT_ADDRESSES.reversed()
     }
 }

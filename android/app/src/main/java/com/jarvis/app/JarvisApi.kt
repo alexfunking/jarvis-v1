@@ -15,18 +15,19 @@ data class Request(
     val summary: String,
     val detail: String,  // a short piece of what would change; "" for a question
     val options: List<String>,
+    val address: String = "",  // the computer that holds this request ("" in states saved by older versions)
 ) {
     /** Enabling one of Jarvis's own tool servers needs its code read, which the widget cannot show. */
     val needsReview: Boolean get() = tool.endsWith("propose_mcp")
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("kind", kind).put("tool", tool).put("summary", summary)
-        .put("detail", detail).put("options", JSONArray(options))
+        .put("detail", detail).put("options", JSONArray(options)).put("address", address)
 
     companion object {
         fun fromJson(o: JSONObject): Request {
             val list = o.optJSONArray("options") ?: JSONArray()
             return Request(o.optString("id"), o.optString("kind", "change"), o.optString("tool"), o.optString("summary"),
-                o.optString("detail"), (0 until list.length()).map { list.getString(it) })
+                o.optString("detail"), (0 until list.length()).map { list.getString(it) }, o.optString("address"))
         }
     }
 }
@@ -72,7 +73,10 @@ object Addresses {
     fun list(context: Context): List<String> {
         val saved = context.getSharedPreferences("jarvis", Context.MODE_PRIVATE).getString("addresses", null)
         val text = saved ?: MainActivity.DEFAULT_ADDRESSES.joinToString("\n")
-        return text.lines().map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+        val list = text.lines().map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+        // The old default put the laptop first; the desktop is the main computer, so it goes first now. A list the
+        // user wrote themselves is left alone.
+        return if (list == MainActivity.OLD_DEFAULT_ADDRESSES) MainActivity.DEFAULT_ADDRESSES else list
     }
 
     /** A short name for the widget: LAPTOP and DESKTOP for the defaults, else the first part of the host. */
@@ -110,38 +114,56 @@ object JarvisApi {
         null
     }
 
-    /** The first computer that answers decides; `previous` keeps the last known reply when none does. */
+    /** One computer that answered and is signed in, with what it holds. */
+    private class Up(val name: String, val address: String, val requests: List<Request>, val reply: String?, val replyAt: Long)
+
+    /**
+     * Asks every computer that answers, in the order the app prefers them (the desktop first), and shows them
+     * together: what waits on any of them, the newest reply of any, and which are up. A request keeps the address
+     * of the computer that holds it, so an answer goes back to the right one. `previous` keeps the last known
+     * reply when none answers.
+     */
     fun fetch(context: Context, previous: WidgetState?): WidgetState {
         val now = System.currentTimeMillis() / 1000
+        val up = mutableListOf<Up>()
+        var unpaired: WidgetState? = null  // a computer that is up but does not know this phone yet
         for (address in Addresses.list(context)) {
             if (get("$address/api/role", null, PROBE_MS) == null) continue  // any answer, even 401, means it is up
             val host = Uri.parse(address).host ?: continue
             val name = Addresses.name(address)
             val token = TokenStore.load(context, host)
-                ?: return WidgetState(signedIn = false, online = true, computer = name, checkedAt = now)
-            val approvals = get("$address/api/approvals", token, READ_MS)
-            if (approvals == null) continue
+            if (token == null) {
+                if (unpaired == null) unpaired = WidgetState(signedIn = false, online = true, computer = name, checkedAt = now)
+                continue
+            }
+            val approvals = get("$address/api/approvals", token, READ_MS) ?: continue
             if (approvals.code == 401) {
                 TokenStore.forget(context, host)  // the computer no longer knows this token: pair again in the app
-                return WidgetState(signedIn = false, online = true, computer = name, checkedAt = now)
+                if (unpaired == null) unpaired = WidgetState(signedIn = false, online = true, computer = name, checkedAt = now)
+                continue
             }
-            val requests = parseRequests(approvals.body)
-            val items = requests.map { (if (it.kind == "question") "? " else "! ") + it.summary.take(70) }
             val (reply, at) = lastReply(address, token)
-            return WidgetState(
-                signedIn = true, online = true, computer = name,
-                reply = reply ?: previous?.reply.orEmpty(), replyAt = if (reply != null) at else previous?.replyAt ?: 0,
-                waiting = items.size, items = items.take(3), checkedAt = now, address = address, requests = requests,
+            up += Up(name, address, parseRequests(approvals.body, address), reply, at)
+        }
+        if (up.isEmpty()) {
+            // Paired nowhere but a computer is up: say so. Otherwise none answers: keep what was last known.
+            unpaired?.let { return it }
+            return (previous ?: WidgetState()).copy(
+                online = false, computer = "", waiting = 0, items = emptyList(), requests = emptyList(), checkedAt = now,
             )
         }
-        // No computer answers: say so, and keep what was last known so the widget is never blank.
-        return (previous ?: WidgetState()).copy(
-            online = false, computer = "", waiting = 0, items = emptyList(), requests = emptyList(), checkedAt = now,
+        val requests = up.flatMap { it.requests }
+        val items = requests.map { (if (it.kind == "question") "? " else "! ") + it.summary.take(70) }
+        val newest = up.filter { it.reply != null }.maxByOrNull { it.replyAt }
+        return WidgetState(
+            signedIn = true, online = true, computer = up.joinToString(" + ") { it.name },
+            reply = newest?.reply ?: previous?.reply.orEmpty(), replyAt = if (newest != null) newest.replyAt else previous?.replyAt ?: 0,
+            waiting = items.size, items = items.take(3), checkedAt = now, address = up.first().address, requests = requests,
         )
     }
 
     /** The requests waiting for the user, oldest first, in the words the Brain wrote (never the full code). */
-    private fun parseRequests(body: String): List<Request> = try {
+    private fun parseRequests(body: String, address: String): List<Request> = try {
         val list = JSONArray(body)
         (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("state", "pending") == "pending" }.map {
             val options = it.optJSONArray("options") ?: JSONArray()
@@ -149,7 +171,7 @@ object JarvisApi {
                 it.optString("id"), it.optString("kind", "change"), it.optString("tool"),
                 it.optString("summary").replace(Regex("\\s+"), " ").trim().take(220),
                 if (it.optString("kind") == "question") "" else snippet(it.optString("detail")),
-                (0 until options.length()).map { i -> options.getString(i) },
+                (0 until options.length()).map { i -> options.getString(i) }, address,
             )
         }.filter { it.id.isNotEmpty() }
     } catch (_: Exception) {
