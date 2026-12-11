@@ -2082,7 +2082,7 @@
   async function earsLoop() {
     for (;;) {
       try {
-        if (earsNode !== base) { earsNode = base; earsSeq = -1; }  // the desktop or the backup: each has its own
+        if (earsNode !== "") { earsNode = ""; earsSeq = -1; }  // always this computer's own microphone, even when the desktop answers
         const r = await api("/api/ears/events?since=" + earsSeq + "&wait=" + (earsSeq < 0 ? 0 : 25), undefined, "GET", earsNode);
         if (!r.available) { earsButton.hidden = true; await sleep(60000); continue; }
         earsOn = r.on;
