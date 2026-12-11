@@ -2478,7 +2478,15 @@
   }
   vaultButton.addEventListener("click", async () => {
     vaultButton.disabled = true;
-    try { say("ai folder", vaultText(await api("/api/vault/sync", {}))); }
+    try {
+      const r = await api("/api/vault/sync/all", {});
+      const lines = [vaultText({ last: r.here })];
+      lines.push(!r.peer_set_up ? "The other computer is not set up here, so only this one synced."
+                 : r.peer ? "Other computer: " + vaultText({ last: r.peer }) : "The other computer did not answer.");
+      if (r.after && r.after.pulled) lines.push("Then here: " + vaultText({ last: r.after }));
+      const bad = [r.here, r.peer, r.after].some(x => x && ["error", "offline", "conflict"].includes(x.state)) || (r.peer_set_up && !r.peer);
+      say(bad ? "ai warn" : "ai folder", lines.join("\n"));
+    }
     catch (err) { say("ai warn", `Vault sync: ${err.message}`); }
     finally { vaultButton.disabled = false; }
   });

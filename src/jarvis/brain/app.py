@@ -401,6 +401,21 @@ def peer_ui_url(peer_url: str, port: int) -> str:
     return f"{parts.scheme}://{host}:{port}"
 
 
+def peer_vault_sync(peer_ui: str, token: str, timeout: float = 120.0) -> dict[str, object] | None:
+    """One vault round on the other computer's Brain; None when it does not answer or has vault sync off."""
+    import httpx
+
+    try:
+        response = httpx.post(peer_ui + "/api/vault/sync", headers={"Authorization": "Bearer " + token},
+                              json={}, timeout=timeout)
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    last = response.json().get("last")
+    return last if isinstance(last, dict) else None
+
+
 def create_app(
     token: str,
     status_source: StatusSource,
@@ -635,6 +650,18 @@ def create_app(
         if vault_syncer is None:
             raise HTTPException(status_code=404, detail="vault sync is off on this computer")
         return {"available": True, "last": vault_syncer.sync().to_json()}
+
+    # SYNC on either HUD: a round here, one on the other computer's Brain, and a last one here to take what it sent.
+    @app.post("/api/vault/sync/all", dependencies=[Depends(require_token)])
+    def vault_sync_all() -> dict[str, object]:
+        if vault_syncer is None:
+            raise HTTPException(status_code=404, detail="vault sync is off on this computer")
+        here = vault_syncer.sync().to_json()
+        if not peer_ui_url:
+            return {"here": here, "peer_set_up": False, "peer": None, "after": None}
+        peer = peer_vault_sync(peer_ui_url, token)
+        after = vault_syncer.sync().to_json() if peer is not None else None
+        return {"here": here, "peer_set_up": True, "peer": peer, "after": after}
 
     @app.post("/api/peer/update", dependencies=[Depends(require_token)])
     def ask_peer_update() -> dict[str, object]:
