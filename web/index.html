@@ -543,6 +543,7 @@
       <button class="btn" type="button" id="new-chat" title="Start a new chat">NEW</button>
       <button class="btn" type="button" id="brief" title="Write today's brief of mail and calendar now">BRIEF</button>
       <button class="btn" type="button" id="pair" title="Pair a phone: get a one-time code to enter on it">PAIR</button>
+      <button class="btn" type="button" id="vault-sync" hidden title="Sync the notes vault with the other computer now">SYNC</button>
       <button class="btn" type="button" id="peer-update" title="Ask the other computer (laptop or desktop) to update now, and say what happened">UPDATE</button>
       <button class="btn" type="button" id="beta" aria-pressed="false" title="This chat works on a test copy of Jarvis without asking for each step, and tells you when it is done (/beta)">BETA</button>
       <button class="btn" type="button" id="pilot" aria-pressed="false" hidden title="Autopilot: Jarvis makes ordinary changes without asking about each one and asks you only about strategy (/autopilot)">PILOT</button>
@@ -2456,6 +2457,32 @@
     } catch (err) { say("ai warn", `Autopilot: ${err.message}`); }
   });
   pilotLoop();
+
+  // The notes vault, shared by both computers through git (vault_sync.py): one round now, and what it did.
+  const vaultButton = document.getElementById("vault-sync");
+  function vaultText(r) {
+    const l = r.last;
+    if (!l) return "The vault has not synced yet since this Brain started.";
+    const n = (k, one, many) => l[k] + " " + (l[k] === 1 ? one : many);
+    switch (l.state) {
+      case "synced": return `Vault synced: ${n("committed", "file saved here", "files saved here")}, ${n("pulled", "commit taken", "commits taken")}, ${n("pushed", "commit sent", "commits sent")}.`;
+      case "nothing": return "The vault is already in sync with the other computer.";
+      case "offline": return "The vault could not reach the other computer's git remote (offline).";
+      case "conflict": return "The vault synced with conflicts. The other version was saved as a .conflict- copy: " + l.conflicts.join(", ");
+      case "busy": return "A vault sync is already running.";
+      default: return `Vault sync: ${l.state}${l.detail ? " · " + l.detail : ""}`;
+    }
+  }
+  async function showVault() {
+    try { vaultButton.hidden = !(await api("/api/vault/sync")).available; } catch {}
+  }
+  vaultButton.addEventListener("click", async () => {
+    vaultButton.disabled = true;
+    try { say("ai folder", vaultText(await api("/api/vault/sync", {}))); }
+    catch (err) { say("ai warn", `Vault sync: ${err.message}`); }
+    finally { vaultButton.disabled = false; }
+  });
+  (async () => { for (;;) { if (getToken()) await showVault(); await sleep(60000); } })();
 
   if (!getToken()) gate.classList.add("open");
   else start();
